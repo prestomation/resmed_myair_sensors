@@ -63,7 +63,7 @@ require_serial = true
 
 [[repos]]
 repo = "https://github.com/astral-sh/ruff-pre-commit"
-rev = "v0.17.5"
+rev = "v0.17.6"
 
 [[repos.hooks]]
 id = "ruff-check"
