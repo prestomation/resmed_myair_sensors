@@ -1,10 +1,13 @@
 name: Merge Conflict Labeler
 
 on:
+  # A push to main rechecks open PRs for new conflicts. The schedule clears the
+  # label after a contributor resolves them.
   push:
-  pull_request_target:
-    types:
-      - synchronize
+    branches:
+      - main
+  schedule:
+    - cron: '17 * * * *'
 
 jobs:
   label:
