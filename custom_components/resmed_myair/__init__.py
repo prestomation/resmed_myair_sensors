@@ -29,7 +29,7 @@ from .const import (
     REGION_NA,
     VERSION,
 )
-from .coordinator import MyAirDataUpdateCoordinator, device_mismatch_issue_id
+from .coordinator import MyAirDataUpdateCoordinator, device_mismatch_issue_id, sleep_history_store
 from .recorder import async_migrate_mask_leak_statistics_metadata
 from .redaction import redact_dict
 from .services import async_setup_services
@@ -158,10 +158,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear the entry's device-mismatch repair issue when the entry is deleted.
+    """Delete the entry's stored sleep history and device-mismatch repair issue.
 
     Args:
         hass (HomeAssistant): Home Assistant instance removing the entry.
         entry (ConfigEntry): myAir config entry being deleted.
     """
     ir.async_delete_issue(hass, DOMAIN, device_mismatch_issue_id(entry.entry_id))
+    await sleep_history_store(hass, entry).async_remove()

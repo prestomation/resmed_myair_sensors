@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+import logging
 from typing import Any, cast
 
 from homeassistant.components.recorder import get_instance
@@ -20,15 +21,18 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.components.sensor import SensorEntityDescription
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.recorder import DATA_INSTANCE
 from homeassistant.util import dt as dt_util, slugify
 from homeassistant.util.unit_conversion import VolumeFlowRateConverter
+from sqlalchemy.exc import SQLAlchemyError
 
 from .const import DOMAIN, MAX_DAILY_USAGE_ATTRIBUTE_DAYS, MAX_HISTORY_DAYS, RECORDER_STATE_FIELDS
 from .models import MyAirSleepRecord
 
 _MASK_LEAK_UNIQUE_ID_SUFFIX = "_leakPercentile"
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,7 @@ class HistoricalStatisticDescription:
 
 
 def normalize_sleep_history(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Drop invalid or future-dated history entries and sort by date.
+    """Normalize dates and usage minutes, then sort history by date.
 
     Args:
         history (Sequence[Mapping[str, Any]]): Raw sleep history mappings from
@@ -63,7 +67,14 @@ def normalize_sleep_history(history: Sequence[Mapping[str, Any]]) -> list[dict[s
         start_date = dt_util.parse_date(raw_start_date)
         if start_date is None or start_date > today:
             continue
-        normalized.append({**record, "startDate": start_date.isoformat()})
+        entry = {**record, "startDate": start_date.isoformat()}
+        if "totalUsage" in entry:
+            usage_minutes = MyAirSleepRecord.from_api(entry).total_usage_minutes
+            if usage_minutes is None:
+                del entry["totalUsage"]
+            else:
+                entry["totalUsage"] = usage_minutes
+        normalized.append(entry)
     normalized.sort(key=lambda record: record["startDate"])
     return normalized
 
@@ -87,16 +98,16 @@ def historical_statistic_id(
     return f"{DOMAIN}:{slugify(f'{serial_number}_{suffix}')}"
 
 
-def usage_minutes_to_hours(usage_minutes: Any) -> float:
+def usage_minutes_to_hours(usage_minutes: int) -> float:
     """Convert usage minutes to rounded hours.
 
     Args:
-        usage_minutes (Any): Raw usage minutes from myAir or recovered recorder data.
+        usage_minutes (int): Validated usage minutes.
 
     Returns:
         float: Non-negative decimal hours rounded for recorder statistics.
     """
-    return round(max(float(usage_minutes), 0.0) / 60.0, 2)
+    return round(max(usage_minutes, 0) / 60, 2)
 
 
 def build_sleep_record_statistic(
@@ -156,18 +167,17 @@ def build_daily_usage_hours(sleep_records: Sequence[Mapping[str, Any]]) -> list[
     """
     history: list[dict[str, Any]] = []
     for record in normalize_sleep_history(sleep_records)[-MAX_DAILY_USAGE_ATTRIBUTE_DAYS:]:
-        start_date = dt_util.parse_date(record["startDate"])
         usage_minutes = record.get("totalUsage")
-        if start_date is None or usage_minutes is None:
+        if usage_minutes is None:
             continue
         history.append(
             {
-                "date": start_date.isoformat(),
+                "date": record["startDate"],
                 "hours": usage_minutes_to_hours(usage_minutes),
-                "minutes": max(int(usage_minutes), 0),
+                "minutes": max(usage_minutes, 0),
                 "ahi": _coerce_stat_number(record.get("ahi")),
                 "mask_on_off": _coerce_stat_number(record.get("maskPairCount")),
-                "mask_leak_percent": _coerce_stat_number(record.get("leakPercentile")),
+                "mask_leak_l_min": _coerce_stat_number(record.get("leakPercentile")),
                 "myair_score": _coerce_stat_number(record.get("sleepScore")),
             }
         )
@@ -193,52 +203,20 @@ async def async_import_historical_statistics(
     if not sleep_records or DATA_INSTANCE not in hass.data:
         return
 
-    last_stat = await get_instance(hass).async_add_executor_job(
-        get_last_statistics,
-        hass,
-        1,
-        statistic_id,
-        True,
-        {"sum"} if statistic_desc.import_mode == "sum" else set(),
-    )
-
-    last_imported_date: date | None = None
-    last_sum = 0.0
-    if last_stat and statistic_id in last_stat and last_stat[statistic_id]:
-        last_row = last_stat[statistic_id][0]
-        start_ts = last_row.get("start")
-        if start_ts is not None:
-            last_imported_date = _statistics_row_date(start_ts)
-        last_sum_raw = last_row.get("sum")
-        if statistic_desc.import_mode == "sum" and last_sum_raw is not None:
-            last_sum = float(last_sum_raw)
-
-    statistics: list[StatisticData] = []
-    running_sum = last_sum
+    values: dict[date, float] = {}
     for record in normalize_sleep_history([record.raw for record in sleep_records]):
-        start_date = dt_util.parse_date(record["startDate"])
-        if start_date is None:
-            continue
-        if last_imported_date is not None and start_date <= last_imported_date:
-            continue
+        if (value := statistic_desc.value_fn(record)) is not None:
+            values[date.fromisoformat(record["startDate"])] = _round_stat_value(
+                value, statistic_desc.round_digits
+            )
 
-        raw_value = statistic_desc.value_fn(record)
-        if raw_value is None:
-            continue
-
-        stat_value = _round_stat_value(raw_value, statistic_desc.round_digits)
-        start = datetime.combine(start_date, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
-        if statistic_desc.import_mode == "sum":
-            running_sum = _round_stat_value(running_sum + stat_value, statistic_desc.round_digits)
-            statistics.append(StatisticData(start=start, sum=running_sum))
-        else:
-            statistics.append(StatisticData(start=start, state=stat_value))
+    is_cumulative = statistic_desc.import_mode == "sum"
 
     metadata = cast(
         "StatisticMetaData",
         {
             "has_mean": False,
-            "has_sum": statistic_desc.import_mode == "sum",
+            "has_sum": is_cumulative,
             "mean_type": StatisticMeanType.NONE,
             "name": statistic_desc.name,
             "source": DOMAIN,
@@ -256,10 +234,82 @@ async def async_import_historical_statistics(
             new_unit_of_measurement=statistic_desc.unit_of_measurement,
         )
 
-    if not statistics:
+    if not values:
         return
 
+    if is_cumulative:
+        statistics = await _async_build_usage_sums(
+            hass, statistic_id, values, statistic_desc.round_digits
+        )
+    else:
+        statistics = [
+            StatisticData(start=_local_midnight(day), state=value) for day, value in values.items()
+        ]
     async_add_external_statistics(hass, metadata, statistics)
+
+
+async def _async_build_usage_sums(
+    hass: HomeAssistant, statistic_id: str, values: Mapping[date, float], digits: int | None
+) -> list[StatisticData]:
+    """Recalculate cumulative usage from the first night being imported.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with Recorder access.
+        statistic_id (str): Usage-hours statistic to update.
+        values (Mapping[date, float]): Valid nightly usage in hours from myAir.
+        digits (int | None): Decimal places to keep in the cumulative total.
+
+    Returns:
+        list[StatisticData]: Updated cumulative rows in chronological order.
+    """
+    recorder = get_instance(hass)
+    existing = await recorder.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        _local_midnight(min(values)),
+        None,
+        {statistic_id},
+        "hour",
+        None,
+        {"sum", "change"},
+    )
+    changes: dict[date, float] = {}
+    running_sum: float | None = None
+    for row in existing.get(statistic_id, []):
+        total, change = row.get("sum"), row.get("change")
+        if total is None or change is None:
+            continue
+        if running_sum is None:
+            # Recorder's first change is relative to the last row before the window.
+            running_sum = total - change
+        changes[_statistics_row_date(row["start"])] = change
+
+    if running_sum is None:
+        previous = await recorder.async_add_executor_job(
+            get_last_statistics, hass, 1, statistic_id, True, {"sum"}
+        )
+        latest = previous.get(statistic_id, [])
+        running_sum = (latest[0].get("sum") or 0.0) if latest else 0.0
+
+    # Keep stored changes for dates myAir no longer returns or has no valid usage for.
+    changes.update(values)
+    statistics: list[StatisticData] = []
+    for day, change in sorted(changes.items()):
+        running_sum = _round_stat_value(running_sum + change, digits)
+        statistics.append(StatisticData(start=_local_midnight(day), sum=running_sum))
+    return statistics
+
+
+def _local_midnight(day: date) -> datetime:
+    """Return the Recorder timestamp for a myAir Sleep Record date.
+
+    Args:
+        day (date): Date assigned by myAir.
+
+    Returns:
+        datetime: Start of that date in the Home Assistant timezone.
+    """
+    return datetime.combine(day, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
 
 
 async def async_get_sleep_history_from_recorder(
@@ -288,16 +338,20 @@ async def async_get_sleep_history_from_recorder(
         for sensor_key in RECORDER_STATE_FIELDS
     }
     start_time = dt_util.now() - timedelta(days=MAX_HISTORY_DAYS)
-    recorder_stats = await get_instance(hass).async_add_executor_job(
-        statistics_during_period,
-        hass,
-        start_time,
-        None,
-        {statistic_id, *state_statistic_ids},
-        "day",
-        None,
-        {"change", "state"},
-    )
+    try:
+        recorder_stats = await get_instance(hass).async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start_time,
+            None,
+            {statistic_id, *state_statistic_ids},
+            "day",
+            None,
+            {"change", "state"},
+        )
+    except (HomeAssistantError, SQLAlchemyError) as err:
+        _LOGGER.warning("Could not recover myAir history from Recorder: %s", type(err).__name__)
+        return []
     records_by_date: dict[str, dict[str, Any]] = {}
 
     for row in recorder_stats.get(statistic_id, []):

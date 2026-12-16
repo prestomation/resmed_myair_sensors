@@ -59,12 +59,12 @@ def test_negative_usage_is_clamped_for_friendly_display() -> None:
     assert record.friendly_usage_time == "0:00"
 
 
-@pytest.mark.parametrize("raw_usage", ["not-a-number", "NaN"])
-def test_invalid_usage_values_are_ignored(raw_usage: str) -> None:
+@pytest.mark.parametrize("raw_usage", ["not-a-number", "NaN", "Infinity", True])
+def test_invalid_usage_values_are_ignored(raw_usage: str | bool) -> None:
     """Malformed usage values are ignored instead of becoming sleep duration.
 
     Args:
-        raw_usage (str): Malformed payload value whose handling is under test.
+        raw_usage (str | bool): Malformed payload value whose handling is under test.
     """
     record = MyAirSleepRecord.from_api({"startDate": "2024-07-18", "totalUsage": raw_usage})
 

@@ -19,6 +19,8 @@ By the nature of CPAP data, sensors will only update once per day (assuming your
 
 For nightly metrics, the integration also imports dated myAir records into Home Assistant recorder statistics. This lets you graph nightly usage hours, AHI, mask on/off count, mask leak, and sleep score with the standard `statistics-graph` card instead of relying on a sensor that appears to increase and reset. The live usage-hours sensor exposes imported daily data in its `daily_usage_hours` attribute for custom dashboard cards. Nightly usage hours are imported as cumulative `sum` statistics so Home Assistant can render daily bars using the `change` statistic type.
 
+When myAir revises a recent Sleep Record, the integration updates that night's statistics. Custom cards can read mask leak in L/min from each row's `mask_leak_l_min` field. Cards created for earlier versions of this branch should use that field in place of `mask_leak_percent`.
+
 ## Installation via HACS
 
 * Ensure that [HACS](https://hacs.xyz/) is installed

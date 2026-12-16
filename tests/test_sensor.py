@@ -246,10 +246,12 @@ def test_usage_hours_average_uses_latest_dated_records(
     coordinator = coordinator_factory(
         data={
             "sleep_records": [
-                {"startDate": "2026-03-10", "totalUsage": 60},
+                {"startDate": "2026-03-10", "totalUsage": "60.0"},
                 {"startDate": "2099-01-01", "totalUsage": 600},
                 {"startDate": "2026-03-01", "totalUsage": 600},
                 {"startDate": "invalid", "totalUsage": 600},
+                {"startDate": "2026-03-08", "totalUsage": "abc"},
+                {"startDate": "2026-03-09", "totalUsage": True},
                 {"startDate": "2026-3-2", "totalUsage": 120},
             ]
         }

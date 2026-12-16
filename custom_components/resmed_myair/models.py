@@ -38,6 +38,7 @@ def _to_usage_minutes(raw_usage: Any) -> int | None:
             usage_minutes = int(usage_decimal)
         except (
             InvalidOperation,
+            OverflowError,
             ValueError,
         ):
             return None

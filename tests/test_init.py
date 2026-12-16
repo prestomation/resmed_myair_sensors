@@ -2,10 +2,12 @@
 
 from unittest.mock import MagicMock
 
+from homeassistant.core import HomeAssistant
 import pytest
 
-from custom_components.resmed_myair.__init__ import async_migrate_entry
-from custom_components.resmed_myair.const import CONF_REGION, REGION_NA
+from custom_components.resmed_myair import async_migrate_entry, async_remove_entry
+from custom_components.resmed_myair.const import CONF_REGION, DOMAIN, REGION_NA
+from custom_components.resmed_myair.coordinator import sleep_history_store
 from tests.common import MockConfigEntry
 
 
@@ -45,3 +47,22 @@ async def test_async_migrate_entry_versions(
             data=expected_update,
             version=2,
         )
+
+
+@pytest.mark.asyncio
+async def test_async_remove_entry_removes_only_its_sleep_history(hass: HomeAssistant) -> None:
+    """Removing an entry deletes its saved Sleep Records and keeps other entries' records.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with isolated config storage.
+    """
+    removed = MockConfigEntry(domain=DOMAIN)
+    retained = MockConfigEntry(domain=DOMAIN)
+    records = [{"startDate": "2026-03-01", "totalUsage": 360}]
+    await sleep_history_store(hass, removed).async_save(records)
+    await sleep_history_store(hass, retained).async_save(records)
+
+    await async_remove_entry(hass, removed)
+
+    assert await sleep_history_store(hass, removed).async_load() is None
+    assert await sleep_history_store(hass, retained).async_load() == records

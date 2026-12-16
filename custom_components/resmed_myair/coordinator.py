@@ -79,6 +79,19 @@ def device_mismatch_issue_id(config_entry_id: str) -> str:
     return f"device_mismatch_{config_entry_id}"
 
 
+def sleep_history_store(hass: HomeAssistant, entry: ConfigEntry) -> Store[list[dict[str, Any]]]:
+    """Open the entry-scoped store used by both setup and removal.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance that owns the storage.
+        entry (ConfigEntry): myAir entry that owns the sleep history.
+
+    Returns:
+        Store[list[dict[str, Any]]]: Store for the entry's sleep records.
+    """
+    return Store(hass, HISTORY_STORE_VERSION, f"{entry.domain}_{entry.entry_id}_sleep_history")
+
+
 class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
     """Fetch and cache the typed myAir payload consumed by sensor entities."""
 
@@ -102,13 +115,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         """
         _LOGGER.info("Initializing DataUpdateCoordinator for ResMed myAir")
         self.myair_client = myair_client
-        self._sleep_history_store: Store[list[dict[str, Any]]] = Store(
-            hass,
-            HISTORY_STORE_VERSION,
-            f"{config_entry.domain}_{config_entry.entry_id}_sleep_history",
-        )
+        self._sleep_history_store = sleep_history_store(hass, config_entry)
         self._sleep_history: list[dict[str, Any]] = []
-        self._usage_hours_history: list[dict[str, Any]] = []
+        self._history_recovered: bool = False
         self._client_lock = Lock()
         self._serial: str | None = config_entry.unique_id
         self._adopted_serial: str | None = None
@@ -227,14 +236,16 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                 err,
             )
 
-        self._usage_hours_history = await async_get_sleep_history_from_recorder(
-            self.hass, self._serial
-        )
-        self._sleep_history = _merge_sleep_history(self._sleep_history, self._usage_hours_history)
-        self._sleep_history = _merge_sleep_history(
-            self._sleep_history, [record.raw for record in sleep_records]
-        )
-        await self._sleep_history_store.async_save(self._sleep_history)
+        history = self._sleep_history
+        if not self._history_recovered:
+            recovered = await async_get_sleep_history_from_recorder(self.hass, self._serial)
+            self._history_recovered = True
+            # Recorder fills gaps without overwriting newer values already saved from myAir.
+            history = _merge_sleep_history(recovered, history)
+        history = _merge_sleep_history(history, [record.raw for record in sleep_records])
+        if history != self._sleep_history:
+            await self._sleep_history_store.async_save(history)
+            self._sleep_history = history
 
         data = MyAirCoordinatorData(device=device, sleep_records=sleep_records, serial=self._serial)
         latest = data.latest_sleep_record
@@ -455,24 +466,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         data = self.data
         if isinstance(data, MyAirCoordinatorData) and data.withheld:
             return []
-        live_records = [record.raw for record in _coordinator_data_sleep_records(data)]
-        history = self._sleep_history or live_records
-        return _merge_sleep_history(self._usage_hours_history, history)
-
-
-def _coordinator_data_sleep_records(data: Any) -> tuple[MyAirSleepRecord, ...]:
-    """Return sleep records from a typed coordinator payload if available.
-
-    Args:
-        data (Any): Value currently held by the update coordinator.
-
-    Returns:
-        tuple[MyAirSleepRecord, ...]: Sleep records from a typed payload, or an
-            empty tuple while the coordinator has no data.
-    """
-    if isinstance(data, MyAirCoordinatorData):
-        return data.sleep_records
-    return ()
+        return self._sleep_history
 
 
 def _merge_sleep_history(
