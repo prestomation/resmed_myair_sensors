@@ -48,22 +48,6 @@ def _to_usage_minutes(raw_usage: Any) -> int | None:
     return None
 
 
-def _format_usage_time(total_usage_minutes: int | None) -> str | None:
-    """Render usage minutes in the text format users expect in HA.
-
-    Args:
-        total_usage_minutes (int | None): Normalized CPAP usage minutes.
-
-    Returns:
-        str | None: ``H:MM`` text, or ``None`` when usage is unavailable.
-    """
-    if total_usage_minutes is None:
-        return None
-
-    clamped_minutes = max(total_usage_minutes, 0)
-    return f"{clamped_minutes // 60}:{clamped_minutes % 60:02}"
-
-
 def _to_optional_str(raw: Any) -> str | None:
     """Keep string API fields while discarding unexpected payload types.
 
@@ -149,7 +133,6 @@ class MyAirSleepRecord:
     raw: dict[str, Any]
     start_date: date | None
     total_usage_minutes: int | None
-    friendly_usage_time: str | None
     has_usage: bool
 
     @classmethod
@@ -161,8 +144,7 @@ class MyAirSleepRecord:
                 ``None`` when unavailable.
 
         Returns:
-            Self: Typed record with parsed date, normalized minutes, and friendly
-                usage text.
+            Self: Typed record with parsed date and normalized minutes.
         """
         raw = dict(data or {})
         total_usage_minutes = _to_usage_minutes(raw.get("totalUsage"))
@@ -171,7 +153,6 @@ class MyAirSleepRecord:
             raw=raw,
             start_date=_to_optional_date(raw.get("startDate")),
             total_usage_minutes=total_usage_minutes,
-            friendly_usage_time=_format_usage_time(total_usage_minutes),
             has_usage=has_usage,
         )
 

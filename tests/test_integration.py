@@ -18,9 +18,9 @@ from custom_components.resmed_myair.const import (
 )
 from custom_components.resmed_myair.sensor import (
     MyAirDeviceSensor,
-    MyAirFriendlyUsageTime,
     MyAirMostRecentSleepDate,
     MyAirSleepRecordSensor,
+    MyAirUsageSensor,
 )
 from tests.common import MockConfigEntry, entity_device_info
 from tests.conftest import CoordinatorFactory, CoordinatorLike, coordinator_data
@@ -226,28 +226,28 @@ async def test_sleep_record_sensor_multiple_updates(
         hass (MagicMock): Home Assistant instance attached to the sensor.
         coordinator (CoordinatorLike): Coordinator whose sleep record is updated.
     """
-    key = "CPAP Usage Minutes"
+    key = "CPAP Mask On/Off"
     desc = SLEEP_RECORD_SENSOR_DESCRIPTIONS[key]
     sensor = MyAirSleepRecordSensor(key, desc, coordinator)
     sensor.hass = hass
     sensor.entity_id = "sensor.test_sleep_record"
     sensor.async_write_ha_state = MagicMock()
     await sensor.async_added_to_hass()
-    assert sensor.native_value == 456
+    assert sensor.native_value == 2
     assert sensor.available is True
     # Update to a new value
     device_snapshot, sleep_records = _coordinator_payload(coordinator)
-    sleep_records[-1]["totalUsage"] = 321
+    sleep_records[-1]["maskPairCount"] = 5
     coordinator.data = coordinator_data(device=device_snapshot, sleep_records=sleep_records)
     sensor._handle_coordinator_update()
-    assert sensor.native_value == 321
+    assert sensor.native_value == 5
     assert sensor.available is True
     # Update to another value
     device_snapshot, sleep_records = _coordinator_payload(coordinator)
-    sleep_records[-1]["totalUsage"] = 654
+    sleep_records[-1]["maskPairCount"] = 0
     coordinator.data = coordinator_data(device=device_snapshot, sleep_records=sleep_records)
     sensor._handle_coordinator_update()
-    assert sensor.native_value == 654
+    assert sensor.native_value == 0
     assert sensor.available is True
 
 
@@ -289,35 +289,34 @@ async def test_device_sensor_multiple_updates(
 
 
 @pytest.mark.asyncio
-async def test_friendly_usage_time_sensor_multiple_updates(
-    hass: MagicMock, coordinator: CoordinatorLike
-) -> None:
-    """Friendly usage sensors reformat minutes after each data change.
+async def test_usage_sensor_multiple_updates(hass: MagicMock, coordinator: CoordinatorLike) -> None:
+    """CPAP Usage reports the newest Sleep Record's usage in hours after each change.
 
     Args:
         hass (MagicMock): Home Assistant instance attached to the sensor.
         coordinator (CoordinatorLike): Coordinator whose usage minutes are updated.
     """
-    sensor = MyAirFriendlyUsageTime(coordinator)
+    sensor = MyAirUsageSensor(coordinator)
     sensor.hass = hass
-    sensor.entity_id = "sensor.test_friendly_usage"
+    sensor.entity_id = "sensor.test_usage"
     sensor.async_write_ha_state = MagicMock()
     await sensor.async_added_to_hass()
-    assert sensor.native_value == "7:36"
+    assert sensor.native_value == 7.6
+    assert sensor.native_unit_of_measurement == "h"
     assert sensor.available is True
-    # Update usage to 120 minutes
+    # Update usage to 135 minutes
     device_snapshot, sleep_records = _coordinator_payload(coordinator)
-    sleep_records[-1]["totalUsage"] = 120
+    sleep_records[-1]["totalUsage"] = 135
     coordinator.data = coordinator_data(device=device_snapshot, sleep_records=sleep_records)
     sensor._handle_coordinator_update()
-    assert sensor.native_value == "2:00"
+    assert sensor.native_value == 2.25
     assert sensor.available is True
-    # Update usage to 0 (remains available; formatted as "0:00")
+    # Zero usage stays available
     device_snapshot, sleep_records = _coordinator_payload(coordinator)
     sleep_records[-1]["totalUsage"] = 0
     coordinator.data = coordinator_data(device=device_snapshot, sleep_records=sleep_records)
     sensor._handle_coordinator_update()
-    assert sensor.native_value == "0:00"
+    assert sensor.native_value == 0.0
     assert sensor.available is True
 
 
@@ -377,8 +376,8 @@ async def test_most_recent_sleep_date_sensor_multiple_updates(
     [
         (
             MyAirSleepRecordSensor,
-            "CPAP Usage Minutes",
-            SLEEP_RECORD_SENSOR_DESCRIPTIONS["CPAP Usage Minutes"],
+            "CPAP AHI Events Per Hour",
+            SLEEP_RECORD_SENSOR_DESCRIPTIONS["CPAP AHI Events Per Hour"],
             "sleep_records",
             [],
         ),
@@ -446,8 +445,8 @@ async def test_sensor_becomes_unavailable_on_missing_data(
         # MyAirSleepRecordSensor with empty sleep_records
         (
             MyAirSleepRecordSensor,
-            "CPAP Usage Minutes",
-            SLEEP_RECORD_SENSOR_DESCRIPTIONS["CPAP Usage Minutes"],
+            "CPAP AHI Events Per Hour",
+            SLEEP_RECORD_SENSOR_DESCRIPTIONS["CPAP AHI Events Per Hour"],
             {"sleep_records": []},
             None,
             False,
@@ -470,9 +469,9 @@ async def test_sensor_becomes_unavailable_on_missing_data(
             None,
             False,
         ),
-        # MyAirFriendlyUsageTime with empty sleep_records
+        # MyAirUsageSensor with empty sleep_records
         (
-            MyAirFriendlyUsageTime,
+            MyAirUsageSensor,
             None,
             None,
             {"sleep_records": []},
@@ -540,7 +539,7 @@ async def test_sensor_unique_id_and_device_info(
         hass (MagicMock): Home Assistant instance attached to the sensor.
         coordinator (CoordinatorLike): Coordinator providing the sensor payload.
     """
-    key = "CPAP Usage Minutes"
+    key = "CPAP AHI Events Per Hour"
     desc = SLEEP_RECORD_SENSOR_DESCRIPTIONS[key]
     sensor = MyAirSleepRecordSensor(key, desc, coordinator)
     sensor.hass = hass
@@ -588,14 +587,13 @@ async def test_async_setup_entry_registers_all_sensors(
     # Should include all device, sleep record, and synthesized sensors
     assert any(isinstance(e, MyAirSleepRecordSensor) for e in added_entities)
     assert any(isinstance(e, MyAirDeviceSensor) for e in added_entities)
-    assert any(isinstance(e, MyAirFriendlyUsageTime) for e in added_entities)
     assert any(isinstance(e, MyAirMostRecentSleepDate) for e in added_entities)
-    assert {"usageHours", "usageHoursAverage7", "usageHoursAverage30"} <= {
+    assert {"usage", "usageAverage7", "usageAverage30"} <= {
         entity.sensor_key for entity in added_entities
     }
     expected_count = (
         len(DEVICE_SENSOR_DESCRIPTIONS)
         + len(SLEEP_RECORD_SENSOR_DESCRIPTIONS)
-        + 7  # Four upstream synthesized sensors plus usage hours and its two averages.
+        + 6  # Three upstream synthesized sensors plus usage and its two averages.
     )
     assert len(added_entities) == expected_count

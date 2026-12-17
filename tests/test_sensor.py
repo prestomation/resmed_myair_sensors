@@ -35,9 +35,9 @@ from custom_components.resmed_myair.models import (
 )
 from custom_components.resmed_myair.sensor import (
     MyAirDeviceSensor,
-    MyAirFriendlyUsageTime,
     MyAirMostRecentSleepDate,
     MyAirSleepRecordSensor,
+    MyAirUsageSensor,
     _coordinator_data,
 )
 from tests.common import MockConfigEntry
@@ -201,18 +201,18 @@ def test_coordinator_data_uses_empty_payload_for_untyped_data(raw_data: object) 
         ({}, None, False),  # No sleep_records
         ({"sleep_records": []}, None, False),  # Empty sleep_records
         ({"sleep_records": [{}]}, None, False),  # KeyError
-        ({"sleep_records": [{"totalUsage": 10}]}, "0:10", True),  # Success
-        ({"sleep_records": [{"totalUsage": -10}]}, "0:00", True),  # Negative usage, clamped
+        ({"sleep_records": [{"totalUsage": 10}]}, 0.17, True),  # Success
+        ({"sleep_records": [{"totalUsage": -10}]}, 0.0, True),  # Negative usage, clamped
     ],
 )
-def test_friendly_usage_time_all_branches(
+def test_usage_all_branches(
     data: dict[str, object],
     expected_native: object,
     expected_available: bool,
     monkeypatch: pytest.MonkeyPatch,
     coordinator_factory: CoordinatorFactory,
 ) -> None:
-    """Friendly usage sensors format minutes and handle missing records.
+    """CPAP Usage converts minutes to hours and handles missing records.
 
     Args:
         data (dict[str, object]): Coordinator payload for the parameterized case.
@@ -222,7 +222,7 @@ def test_friendly_usage_time_all_branches(
         coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
     """
     coordinator = coordinator_factory(data=data)
-    sensor = MyAirFriendlyUsageTime(coordinator)
+    sensor = MyAirUsageSensor(coordinator)
     monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
     sensor._handle_coordinator_update()
     assert sensor.available == expected_available

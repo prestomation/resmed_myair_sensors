@@ -195,10 +195,10 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     await _setup(hass, entry)
     assert _state(hass, entry, NIGHTLY_TIMELINE_KEY) == _DATE
     assert _state(hass, entry, "ahi") == "0.6"
-    assert _state(hass, entry, "usageHours") == "7.0"
+    assert _state(hass, entry, "usage") == "7.0"
     # One 7-hour night; the other days of each window count as zero.
-    assert _state(hass, entry, "usageHoursAverage7") == "1.0"
-    assert _state(hass, entry, "usageHoursAverage30") == "0.23"
+    assert _state(hass, entry, "usageAverage7") == "1.0"
+    assert _state(hass, entry, "usageAverage30") == "0.23"
     myair.sleep_records.reset_mock()
     myair.timeline.reset_mock()
 
@@ -261,7 +261,7 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     assert _state(hass, entry, "ahi") == "0.6"
     assert _state(hass, entry, "lastSleepDataReportTime") == "2026-01-09T06:00:00+00:00"
     assert _state(hass, entry, NIGHTLY_TIMELINE_KEY) == _DATE
-    assert _state(hass, entry, "usageHours") == "7.0"
+    assert _state(hass, entry, "usage") == "7.0"
     assert entry.runtime_data.sleep_history[0]["startDate"] == _DATE
     assert _mismatch_issue(hass, entry) is None
 
@@ -283,9 +283,9 @@ async def test_missing_device_payload_keeps_sleep_sensors_on_the_configured_seri
     assert _state(hass, entry, "lastSleepDataReportTime") == STATE_UNAVAILABLE
     sensors = _sensors(hass, entry)
     assert all(f"_{_ORIGINAL}_" in unique_id for unique_id in sensors)
-    usage = hass.states.get(sensors[f"{DOMAIN}_{_ORIGINAL}_usageHours"])
+    usage = hass.states.get(sensors[f"{DOMAIN}_{_ORIGINAL}_usage"])
     assert usage is not None
-    assert usage.attributes["historical_statistic_id"] == "resmed_myair:sn123_usagehours_sum"
+    assert usage.attributes["historical_statistic_id"] == "resmed_myair:sn123_usage_sum"
     assert _mismatch_issue(hass, entry) is None
 
 

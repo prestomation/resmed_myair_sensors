@@ -15,6 +15,7 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -25,6 +26,7 @@ from .const import (
     DOMAIN,
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     NIGHTLY_TIMELINE_KEY,
+    RETIRED_SENSOR_KEYS,
     SLEEP_RECORD_INDEX_FIELDS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
     TIME_IN_APNEA_KEY,
@@ -34,7 +36,7 @@ from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
 from .models import MyAirCoordinatorData, MyAirDevice, MyAirSleepRecord
 from .recorder import (
     HISTORICAL_STATISTICS,
-    USAGE_HOURS_KEY,
+    USAGE_KEY,
     build_daily_usage_hours,
     historical_statistic_id,
     usage_minutes_to_hours,
@@ -99,6 +101,7 @@ async def async_setup_entry(
     )
 
     coordinator: MyAirDataUpdateCoordinator = config_entry.runtime_data
+    _async_remove_retired_sensors(hass, config_entry)
 
     sensors: list[MyAirBaseSensor] = []
 
@@ -116,10 +119,9 @@ async def async_setup_entry(
     # We have some synthesized sensors, lets add those too
     sensors.extend(
         [
-            MyAirFriendlyUsageTime(coordinator=coordinator),
-            MyAirUsageHoursSensor(coordinator=coordinator),
-            MyAirUsageHoursAverageSensor(coordinator=coordinator, days=7),
-            MyAirUsageHoursAverageSensor(coordinator=coordinator, days=30),
+            MyAirUsageSensor(coordinator=coordinator),
+            MyAirUsageAverageSensor(coordinator=coordinator, days=7),
+            MyAirUsageAverageSensor(coordinator=coordinator, days=30),
             MyAirMostRecentSleepDate(coordinator=coordinator),
             MyAirTimeInApnea(coordinator),
             MyAirNightlyTimeline(coordinator),
@@ -127,6 +129,23 @@ async def async_setup_entry(
     )
 
     async_add_entities(sensors, False)
+
+
+@callback
+def _async_remove_retired_sensors(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    """Remove the entry's registry entries for sensors that CPAP Usage replaced.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with the entity registry.
+        config_entry (ConfigEntry): myAir entry whose sensors are being set up.
+    """
+    registry = er.async_get(hass)
+    retired_suffixes = tuple(f"_{key}" for key in RETIRED_SENSOR_KEYS)
+    for registry_entry in er.async_entries_for_config_entry(registry, config_entry.entry_id):
+        if registry_entry.domain == "sensor" and registry_entry.unique_id.endswith(
+            retired_suffixes
+        ):
+            registry.async_remove(registry_entry.entity_id)
 
 
 class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntity):
@@ -406,67 +425,27 @@ class MyAirDeviceSensor(MyAirRawSensor):
         return data.device
 
 
-class MyAirFriendlyUsageTime(MyAirBaseSensor):
-    """Expose latest CPAP usage minutes as user-friendly ``H:MM`` text."""
+class MyAirUsageSensor(MyAirBaseSensor):
+    """Expose the newest Sleep Record's CPAP usage in hours."""
 
     def __init__(
         self,
         coordinator: MyAirDataUpdateCoordinator,
     ) -> None:
-        """Initialize the synthesized usage-time entity.
-
-        This sensor uses the normalized ``friendly_usage_time`` model field instead
-        of a raw myAir GraphQL key, so it implements its own ``_update_from_data``.
-
-        Args:
-            coordinator (MyAirDataUpdateCoordinator): Data coordinator that supplies
-                sleep records.
-        """
-        desc = SensorEntityDescription(key="usageTime")
-
-        super().__init__("CPAP Usage Time", desc, coordinator)
-
-    def _update_from_data(self, data: MyAirCoordinatorData) -> None:
-        """Set the latest sleep record's preformatted usage duration.
-
-        Args:
-            data (MyAirCoordinatorData): Snapshot for the Configured CPAP Device.
-        """
-        latest_record: MyAirSleepRecord | None = data.latest_sleep_record
-        if latest_record is None:
-            _LOGGER.error("Sleep record data missing from coordinator data")
-            value: str | None = None
-            self._available = False
-        else:
-            value = latest_record.friendly_usage_time
-            self._available = value is not None
-            if value is None:
-                _LOGGER.error("Unable to parse Usage Time. totalUsage")
-
-        self._attr_native_value = value
-
-
-class MyAirUsageHoursSensor(MyAirBaseSensor):
-    """Expose latest usage as hours and import nightly usage statistics."""
-
-    def __init__(
-        self,
-        coordinator: MyAirDataUpdateCoordinator,
-    ) -> None:
-        """Initialize the synthesized usage-hours entity.
+        """Initialize the synthesized usage entity.
 
         Args:
             coordinator (MyAirDataUpdateCoordinator): Data coordinator that supplies
                 sleep records.
         """
         desc = SensorEntityDescription(
-            key=USAGE_HOURS_KEY,
+            key=USAGE_KEY,
             device_class=SensorDeviceClass.DURATION,
             native_unit_of_measurement="h",
             state_class=SensorStateClass.MEASUREMENT,
         )
 
-        super().__init__("CPAP Usage Hours", desc, coordinator)
+        super().__init__("CPAP Usage", desc, coordinator)
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
@@ -497,12 +476,12 @@ class MyAirUsageHoursSensor(MyAirBaseSensor):
             )
             self._available = value is not None
             if value is None:
-                _LOGGER.error("Unable to parse Usage Hours. totalUsage")
+                _LOGGER.error("Unable to parse Usage. totalUsage")
 
         self._attr_native_value = value
 
 
-class MyAirUsageHoursAverageSensor(MyAirBaseSensor):
+class MyAirUsageAverageSensor(MyAirBaseSensor):
     """Expose average nightly usage over the calendar days ending at the newest Sleep Record."""
 
     def __init__(
@@ -510,7 +489,7 @@ class MyAirUsageHoursAverageSensor(MyAirBaseSensor):
         coordinator: MyAirDataUpdateCoordinator,
         days: int,
     ) -> None:
-        """Initialize a rolling usage-hours average entity.
+        """Initialize a rolling usage average entity.
 
         Args:
             coordinator (MyAirDataUpdateCoordinator): Data coordinator that supplies
@@ -519,13 +498,13 @@ class MyAirUsageHoursAverageSensor(MyAirBaseSensor):
                 Record, included in the average.
         """
         desc = SensorEntityDescription(
-            key=f"usageHoursAverage{days}",
+            key=f"usageAverage{days}",
             device_class=SensorDeviceClass.DURATION,
             native_unit_of_measurement="h",
             state_class=SensorStateClass.MEASUREMENT,
         )
 
-        super().__init__(f"CPAP Usage Hours {days} Day Average", desc, coordinator)
+        super().__init__(f"CPAP Usage {days} Day Average", desc, coordinator)
         self._days = days
 
     def _update_from_data(self, data: MyAirCoordinatorData) -> None:

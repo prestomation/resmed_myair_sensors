@@ -51,7 +51,7 @@ class HistoricalStatisticDescription:
     round_digits: int | None = None
 
 
-USAGE_HOURS_KEY = "usageHours"
+USAGE_KEY = "usage"
 
 
 def _record_number(field: str) -> Callable[[Mapping[str, Any]], float | int | None]:
@@ -90,8 +90,8 @@ _STATE_STATISTIC_OPTIONS: Mapping[str, tuple[str | None, int | None]] = {
 
 # Nightly statistics imported for every entry, keyed by the sensor key in their IDs.
 HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
-    USAGE_HOURS_KEY: HistoricalStatisticDescription(
-        name="CPAP Usage Hours",
+    USAGE_KEY: HistoricalStatisticDescription(
+        name="CPAP Usage",
         unit_of_measurement="h",
         value_fn=_usage_hours,
         unit_class=DurationConverter.UNIT_CLASS,
@@ -524,7 +524,7 @@ def _usage_hours_sum_statistic_id(serial_number: str) -> str:
     Returns:
         str: Usage-hours cumulative statistic ID.
     """
-    return historical_statistic_id(serial_number, USAGE_HOURS_KEY, "sum")
+    return historical_statistic_id(serial_number, USAGE_KEY, "sum")
 
 
 def _recorder_state_statistic_id(serial_number: str, sensor_key: str) -> str:

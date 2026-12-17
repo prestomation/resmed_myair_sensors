@@ -258,9 +258,9 @@ async def test_async_import_historical_statistics_sorts_records_for_cumulative_s
             MyAirSleepRecord.from_api({"startDate": "2026-3-2", "totalUsage": 30}),
             MyAirSleepRecord.from_api({"startDate": "2026-03-05", "totalUsage": True}),
         ],
-        "resmed_myair:sn123_usagehours_sum",
+        "resmed_myair:sn123_usage_sum",
         recorder.HistoricalStatisticDescription(
-            name="CPAP Usage Hours",
+            name="CPAP Usage",
             unit_of_measurement="h",
             value_fn=lambda record: (
                 recorder.usage_minutes_to_hours(record["totalUsage"])
@@ -284,7 +284,7 @@ async def test_async_import_historical_statistics_sorts_records_for_cumulative_s
     assert imported_metadata[0]["mean_type"].value == 0
     assert metadata_updates == [
         {
-            "statistic_id": "resmed_myair:sn123_usagehours_sum",
+            "statistic_id": "resmed_myair:sn123_usage_sum",
             "new_unit_class": "duration",
             "new_unit_of_measurement": "h",
         }
@@ -302,7 +302,7 @@ async def test_async_import_historical_statistics_repairs_metadata_without_new_r
         hass (HomeAssistant): Home Assistant instance supplied to the importer.
         monkeypatch (pytest.MonkeyPatch): Pytest patch fixture used for recorder doubles.
     """
-    statistic_id = "resmed_myair:sn123_usagehours_sum"
+    statistic_id = "resmed_myair:sn123_usage_sum"
     metadata_updates: list[dict[str, Any]] = []
     imported: list[dict[str, Any]] = []
 
@@ -336,7 +336,7 @@ async def test_async_import_historical_statistics_repairs_metadata_without_new_r
         [MyAirSleepRecord.from_api({"startDate": "2026-03-01", "totalUsage": "invalid"})],
         statistic_id,
         recorder.HistoricalStatisticDescription(
-            name="CPAP Usage Hours",
+            name="CPAP Usage",
             unit_of_measurement="h",
             value_fn=lambda record: None,
             unit_class="duration",
@@ -371,10 +371,10 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         timezone (str): Home Assistant timezone for imported Sleep Record dates.
     """
     serial = "SN123"
-    usage_stat = "resmed_myair:sn123_usagehours_sum"
+    usage_stat = "resmed_myair:sn123_usage_sum"
     ahi_stat = "resmed_myair:sn123_ahi"
     usage_description = recorder.HistoricalStatisticDescription(
-        name="CPAP Usage Hours",
+        name="CPAP Usage",
         unit_of_measurement="h",
         value_fn=lambda record: (
             recorder.usage_minutes_to_hours(record["totalUsage"])

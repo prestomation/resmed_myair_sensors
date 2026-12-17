@@ -137,7 +137,7 @@ async def test_async_update_data_recovers_sleep_details_from_recorder(
             self, func: Callable[..., Any], *args: object
         ) -> dict[str, list[dict[str, object]]]:
             return {
-                "resmed_myair:23172442329_usagehours_sum": [
+                "resmed_myair:23172442329_usage_sum": [
                     {
                         "start": dt_util.parse_datetime("2026-02-27T08:00:00+00:00"),
                         "change": 7.33,
@@ -223,7 +223,7 @@ async def test_recorder_recovery_error_is_retried_at_next_refresh(
     executor = AsyncMock(
         side_effect=[
             SQLAlchemyError("Recorder unavailable"),
-            {"resmed_myair:sn123_usagehours_sum": [recovered_row]},
+            {"resmed_myair:sn123_usage_sum": [recovered_row]},
         ]
     )
     hass.data[DATA_INSTANCE] = SimpleNamespace(async_add_executor_job=executor)

@@ -27,7 +27,7 @@ from custom_components.resmed_myair.coordinator import sleep_history_store
 from tests.common import MockConfigEntry
 
 _SERIAL = "SN123"
-_USAGE_STAT = "resmed_myair:sn123_usagehours_sum"
+_USAGE_STAT = "resmed_myair:sn123_usage_sum"
 _AHI_STAT = "resmed_myair:sn123_ahi"
 _SCORE_STAT = "resmed_myair:sn123_sleepscore"
 
@@ -244,7 +244,7 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
     averages = {}
     for days in (7, 30):
         entity_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageHoursAverage{days}"
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage{days}"
         )
         assert entity_id is not None
         state = hass.states.get(entity_id)
@@ -304,8 +304,36 @@ async def test_usage_averages_are_unavailable_without_saved_history(
     await hass.async_block_till_done()
 
     entity_id = er.async_get(hass).async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageHoursAverage7"
+        "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage7"
     )
     assert entity_id is not None
     state = hass.states.get(entity_id)
     assert state is not None and state.state == STATE_UNAVAILABLE
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "myair")
+async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssistant) -> None:
+    """Remove the retired usage sensors and report CPAP Usage in hours.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+    """
+    entry = _entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    retired = [
+        registry.async_get_or_create(
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_{key}", config_entry=entry
+        ).entity_id
+        for key in ("totalUsage", "usageTime")
+    ]
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert [registry.async_get(entity_id) for entity_id in retired] == [None, None]
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage")
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.name.endswith("CPAP Usage")
+    assert (state.state, state.attributes["unit_of_measurement"]) == ("2.0", "h")

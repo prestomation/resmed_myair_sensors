@@ -13,11 +13,11 @@
 
 ## Features
 
-This integration creates sensors from your myAir CPAP data like AHI Events/hr, Usage Minutes, Usage Hours, 7-day and 30-day Usage Hours averages, Mask On/Off count, and Mask Leak in L/min. There is also a Last Sleep Data Recorded sensor to tell you the last date that myAir has recorded. This can be used to, say, notify you of your scores when they are updated in myAir in the morning.
+This integration creates sensors from your myAir CPAP data like AHI Events/hr, Usage, 7-day and 30-day Usage averages, Mask On/Off count, and Mask Leak in L/min. There is also a Last Sleep Data Recorded sensor to tell you the last date that myAir has recorded. This can be used to, say, notify you of your scores when they are updated in myAir in the morning.
 
 By the nature of CPAP data, sensors will only update once per day (assuming your CPAP is used every day). For this reason, the integration only polls every 30 minutes. A service exists for each config that will force update if you want to automate the sync after you wake up.
 
-For nightly metrics, the integration also imports dated myAir records into Home Assistant recorder statistics. This lets you graph nightly usage hours, AHI, mask on/off count, mask leak, and sleep score with the standard `statistics-graph` card instead of relying on a sensor that appears to increase and reset. The live usage-hours sensor exposes imported daily data in its `daily_usage_hours` attribute for custom dashboard cards. Nightly usage hours are imported as cumulative `sum` statistics so Home Assistant can render daily bars using the `change` statistic type.
+For nightly metrics, the integration also imports dated myAir records into Home Assistant recorder statistics. This lets you graph nightly usage hours, AHI, mask on/off count, mask leak, and sleep score with the standard `statistics-graph` card instead of relying on a sensor that appears to increase and reset. The CPAP Usage sensor exposes imported daily data in its `daily_usage_hours` attribute for custom dashboard cards. Nightly usage hours are imported as cumulative `sum` statistics so Home Assistant can render daily bars using the `change` statistic type.
 
 When myAir revises a recent Sleep Record, the integration updates that night's statistics. Custom cards can read mask leak in L/min from each row's `mask_leak_l_min` field.
 
@@ -40,10 +40,10 @@ When myAir revises a recent Sleep Record, the integration updates that night's s
 1. CPAP AHI Events Per Hour
 1. CPAP Apnea Index and CPAP Hypopnea Index
     * Each sensor shows events per hour from the same Sleep Record as AHI. Both are disabled by default. Enable either sensor from the CPAP device page in Home Assistant.
-1. CPAP Usage Minutes
-1. CPAP Usage Hours
-1. CPAP Usage Hours 7 Day Average
-1. CPAP Usage Hours 30 Day Average
+1. CPAP Usage
+    * Usage from the latest Sleep Record, in hours by default. As a duration sensor, it can be shown in another time unit from its entity settings. It replaces CPAP Usage Minutes and CPAP Usage Time, which setup removes; automations, scripts, and dashboards that used them need to switch to CPAP Usage.
+1. CPAP Usage 7 Day Average
+1. CPAP Usage 30 Day Average
     * Each average covers the 7 or 30 calendar days ending on the newest Sleep Record date, using the history the integration has saved. Days without a Sleep Record count as zero hours.
 1. CPAP Mask On/Off Count
 1. CPAP Current Data Date

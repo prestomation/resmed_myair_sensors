@@ -7,7 +7,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import Platform, UnitOfTime, UnitOfVolumeFlowRate
+from homeassistant.const import Platform, UnitOfVolumeFlowRate
 
 VERSION = "0.3.0"  # x-release-please-version
 
@@ -19,6 +19,8 @@ OUTAGE_RETRY_MARGIN_SEC = 60
 HISTORY_STORE_VERSION = 1
 MAX_HISTORY_DAYS = 400
 MAX_DAILY_USAGE_ATTRIBUTE_DAYS = 90
+# Keys of sensors replaced by CPAP Usage; setup removes their registry entries.
+RETIRED_SENSOR_KEYS: tuple[str, ...] = ("totalUsage", "usageTime")
 TIME_IN_APNEA_KEY = "totalSecondsInApnea"
 NIGHTLY_TIMELINE_KEY = "nightlyTimeline"
 # Opt-in sensors that need a Nightly Therapy Timeline request at each refresh.
@@ -85,12 +87,6 @@ SLEEP_RECORD_SENSOR_DESCRIPTIONS: Mapping[str, SensorEntityDescription] = {
         native_unit_of_measurement="events/h",
         state_class=SensorStateClass.MEASUREMENT,
         entity_registry_enabled_default=False,
-    ),
-    "CPAP Usage Minutes": SensorEntityDescription(
-        key="totalUsage",
-        state_class=SensorStateClass.MEASUREMENT,
-        device_class=SensorDeviceClass.DURATION,
-        native_unit_of_measurement=UnitOfTime.MINUTES,
     ),
     "CPAP Mask On/Off": SensorEntityDescription(
         key="maskPairCount",
