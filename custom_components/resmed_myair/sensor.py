@@ -502,6 +502,7 @@ class MyAirUsageAverageSensor(MyAirBaseSensor):
             device_class=SensorDeviceClass.DURATION,
             native_unit_of_measurement="h",
             state_class=SensorStateClass.MEASUREMENT,
+            entity_registry_enabled_default=False,
         )
 
         super().__init__(f"CPAP Usage {days} Day Average", desc, coordinator)

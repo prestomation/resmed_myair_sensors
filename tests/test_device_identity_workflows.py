@@ -189,9 +189,8 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     await _setup(hass, entry)
     registry = er.async_get(hass)
     sensors = _sensors(hass, entry)
-    registry.async_update_entity(
-        sensors[f"{DOMAIN}_{_ORIGINAL}_{NIGHTLY_TIMELINE_KEY}"], disabled_by=None
-    )
+    for key in (NIGHTLY_TIMELINE_KEY, "usageAverage7", "usageAverage30"):
+        registry.async_update_entity(sensors[f"{DOMAIN}_{_ORIGINAL}_{key}"], disabled_by=None)
     await _setup(hass, entry)
     assert _state(hass, entry, NIGHTLY_TIMELINE_KEY) == _DATE
     assert _state(hass, entry, "ahi") == "0.6"

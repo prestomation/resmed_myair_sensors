@@ -89,6 +89,19 @@ def _entry() -> MockConfigEntry:
     )
 
 
+def _enable_usage_averages(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Register the disabled-by-default usage averages as enabled before setup.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with the entity registry.
+        entry (MockConfigEntry): Entry that will own the averages.
+    """
+    for days in (7, 30):
+        er.async_get(hass).async_get_or_create(
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage{days}", config_entry=entry
+        )
+
+
 async def _force_poll(hass: HomeAssistant) -> None:
     """Refresh the entry through its public force-poll action and let its tasks finish.
 
@@ -231,6 +244,7 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
     await sleep_history_store(hass, entry).async_save(
         [{"startDate": "2026-02-20", "totalUsage": 480}]
     )
+    _enable_usage_averages(hass, entry)
     records[:] = [
         {"startDate": "2026-02-01", "totalUsage": 60},
         {"startDate": "2026-02-25", "totalUsage": 360},
@@ -300,6 +314,7 @@ async def test_usage_averages_are_unavailable_without_saved_history(
     records.clear()
     entry = _entry()
     entry.add_to_hass(hass)
+    _enable_usage_averages(hass, entry)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
@@ -313,7 +328,7 @@ async def test_usage_averages_are_unavailable_without_saved_history(
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
 async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssistant) -> None:
-    """Remove the retired usage sensors and report CPAP Usage in hours.
+    """Remove the retired usage sensors, report CPAP Usage in hours, and disable averages.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
@@ -337,3 +352,11 @@ async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssist
     assert state is not None
     assert state.name.endswith("CPAP Usage")
     assert (state.state, state.attributes["unit_of_measurement"]) == ("2.0", "h")
+    for days in (7, 30):
+        average_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage{days}"
+        )
+        assert average_id is not None
+        average = registry.async_get(average_id)
+        assert average is not None
+        assert average.disabled_by == er.RegistryEntryDisabler.INTEGRATION
