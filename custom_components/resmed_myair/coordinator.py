@@ -517,7 +517,12 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
 
     @property
     def sleep_history(self) -> list[dict[str, Any]]:
-        """Return saved Sleep Record history when data belongs to the Configured CPAP Device."""
+        """Return saved Sleep Record history when data belongs to the Configured CPAP Device.
+
+        Returns:
+            list[dict[str, Any]]: Chronological saved Sleep Records, or an empty list
+                while the latest refresh is withheld for another CPAP device.
+        """
         data = self.data
         if isinstance(data, MyAirCoordinatorData) and data.withheld:
             return []

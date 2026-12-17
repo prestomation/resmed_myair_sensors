@@ -215,7 +215,12 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
 
     @property
     def _historical_statistic_id(self) -> str | None:
-        """Return the recorder statistic ID for this entity's imported history."""
+        """Return the recorder statistic ID for this entity's imported history.
+
+        Returns:
+            str | None: Statistic ID for this sensor's imported nightly history, or
+                ``None`` when it has none or the serial is not known yet.
+        """
         statistic_desc = HISTORICAL_STATISTICS.get(self.sensor_key)
         serial = _coordinator_data(self.coordinator).serial
         if statistic_desc is None or not serial:
@@ -225,7 +230,12 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
-        """Preserve sensor attributes and expose the historical statistic ID when available."""
+        """Preserve sensor attributes and expose the historical statistic ID when available.
+
+        Returns:
+            Mapping[str, Any] | None: Inherited attributes, plus ``historical_statistic_id``
+                when this sensor has imported history.
+        """
         attributes = super().extra_state_attributes
         statistic_id = self._historical_statistic_id
         if statistic_id is None:
@@ -453,7 +463,12 @@ class MyAirUsageSensor(MyAirBaseSensor):
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
-        """Return extra state attributes for dashboard cards."""
+        """Return extra state attributes for dashboard cards.
+
+        Returns:
+            Mapping[str, Any] | None: Inherited attributes plus the daily usage rows and
+                the retained and available day counts.
+        """
         attributes = dict(super().extra_state_attributes or {})
         chart_records = self.coordinator.sleep_history
         attributes["daily_usage_hours"] = build_daily_usage_hours(chart_records)
