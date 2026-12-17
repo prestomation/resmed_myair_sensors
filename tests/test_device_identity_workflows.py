@@ -208,7 +208,7 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     states = [hass.states.get(entity_id) for entity_id in sensors.values()]
     # Disabled-by-default sensors have no state; every enabled sensor is unavailable.
     assert {state.state for state in states if state is not None} == {STATE_UNAVAILABLE}
-    assert entry.runtime_data.chart_sleep_records == []
+    assert entry.runtime_data.sleep_history == []
     myair.sleep_records.assert_not_awaited()
     myair.timeline.assert_not_awaited()
     issue = _mismatch_issue(hass, entry)
@@ -261,7 +261,7 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     assert _state(hass, entry, "lastSleepDataReportTime") == "2026-01-09T06:00:00+00:00"
     assert _state(hass, entry, NIGHTLY_TIMELINE_KEY) == _DATE
     assert _state(hass, entry, "usageHours") == "7.0"
-    assert entry.runtime_data.chart_sleep_records[0]["startDate"] == _DATE
+    assert entry.runtime_data.sleep_history[0]["startDate"] == _DATE
     assert _mismatch_issue(hass, entry) is None
 
 

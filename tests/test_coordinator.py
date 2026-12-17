@@ -32,6 +32,18 @@ from custom_components.resmed_myair.models import (
 )
 
 
+@pytest.fixture(autouse=True)
+def skip_statistics_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep Recorder imports out of these unit tests; workflow tests cover them.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Patch fixture for the import scheduler.
+    """
+    monkeypatch.setattr(
+        MyAirDataUpdateCoordinator, "_schedule_statistics_import", lambda self, records: None
+    )
+
+
 @pytest.mark.asyncio
 async def test_async_update_data_success(hass: MagicMock, myair_client: MagicMock) -> None:
     """Successful refreshes return both device data and sleep records.
@@ -166,7 +178,7 @@ async def test_async_update_data_recovers_sleep_details_from_recorder(
     coordinator.data = await coordinator._async_update_data()
 
     assert coordinator.data.serial == serial
-    assert coordinator.chart_sleep_records == [
+    assert coordinator.sleep_history == [
         {
             "startDate": "2026-02-27",
             "totalUsage": 440,
@@ -183,16 +195,16 @@ async def test_async_update_data_recovers_sleep_details_from_recorder(
     myair_client.get_sleep_records.return_value = []
     coordinator.data = await coordinator._async_update_data()
 
-    assert coordinator.chart_sleep_records[0]["totalUsage"] == 360
-    assert coordinator.chart_sleep_records[0]["ahi"] == 2.5
+    assert coordinator.sleep_history[0]["totalUsage"] == 360
+    assert coordinator.sleep_history[0]["ahi"] == 2.5
     executor.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_recorder_recovery_error_does_not_fail_cloud_refresh(
+async def test_recorder_recovery_error_is_retried_at_next_refresh(
     hass: MagicMock, myair_client: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Cloud data stays available when the history query fails.
+    """A failed history query keeps cloud data and runs again at the next refresh.
 
     Args:
         hass (MagicMock): Home Assistant instance supplied to the coordinator.
@@ -204,18 +216,34 @@ async def test_recorder_recovery_error_does_not_fail_cloud_refresh(
     myair_client.get_sleep_records.return_value = [
         MyAirSleepRecord.from_api({"startDate": "2026-03-01", "totalUsage": 360})
     ]
-    executor = AsyncMock(side_effect=SQLAlchemyError("Recorder unavailable"))
+    recovered_row = {
+        "start": dt_util.parse_datetime("2026-02-27T08:00:00+00:00"),
+        "change": 7.0,
+    }
+    executor = AsyncMock(
+        side_effect=[
+            SQLAlchemyError("Recorder unavailable"),
+            {"resmed_myair:sn123_usagehours_sum": [recovered_row]},
+        ]
+    )
     hass.data[DATA_INSTANCE] = SimpleNamespace(async_add_executor_job=executor)
     coordinator = MyAirDataUpdateCoordinator(hass, MagicMock(unique_id=serial), myair_client)
     coordinator._sleep_history_store.async_save = AsyncMock()  # type: ignore[method-assign]
 
     coordinator.data = await coordinator._async_update_data()
-    coordinator.data = await coordinator._async_update_data()
 
     assert coordinator.data.sleep_records[0].total_usage_minutes == 360
-    assert coordinator.chart_sleep_records == [{"startDate": "2026-03-01", "totalUsage": 360}]
+    assert coordinator.sleep_history == [{"startDate": "2026-03-01", "totalUsage": 360}]
     assert "Could not recover myAir history from Recorder: SQLAlchemyError" in caplog.text
-    executor.assert_awaited_once()
+
+    coordinator.data = await coordinator._async_update_data()
+    coordinator.data = await coordinator._async_update_data()
+
+    assert coordinator.sleep_history == [
+        {"startDate": "2026-02-27", "totalUsage": 420},
+        {"startDate": "2026-03-01", "totalUsage": 360},
+    ]
+    assert executor.await_count == 2
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import Recorder
-from homeassistant.components.sensor import SensorEntityDescription
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -386,10 +385,7 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         import_mode="sum",
         round_digits=2,
     )
-    ahi_description = recorder.build_sleep_record_statistic(
-        "CPAP AHI Events Per Hour", SensorEntityDescription(key="ahi")
-    )
-    assert ahi_description is not None
+    ahi_description = recorder.HISTORICAL_STATISTICS["ahi"]
 
     async def import_window(records: list[dict[str, Any]]) -> None:
         """Import both metrics and wait until Recorder has committed them.
