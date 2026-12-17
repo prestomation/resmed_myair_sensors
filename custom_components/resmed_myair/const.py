@@ -105,7 +105,7 @@ SLEEP_RECORD_SENSOR_DESCRIPTIONS: Mapping[str, SensorEntityDescription] = {
         suggested_display_precision=1,
         icon="mdi:face-mask",
     ),
-    "CPAP Total myAir Score": SensorEntityDescription(
+    "CPAP myAir Total Score": SensorEntityDescription(
         key="sleepScore", state_class=SensorStateClass.MEASUREMENT
     ),
     **{
