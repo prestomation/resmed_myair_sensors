@@ -41,7 +41,7 @@ When myAir revises a recent Sleep Record, the integration updates that night's s
 1. CPAP Apnea Index and CPAP Hypopnea Index
     * Each sensor shows events per hour from the same Sleep Record as AHI. Both are disabled by default. Enable either sensor from the CPAP device page in Home Assistant.
 1. CPAP Usage
-    * Usage from the latest Sleep Record, in hours by default. As a duration sensor, it can be shown in another time unit from its entity settings. It replaces CPAP Usage Minutes and CPAP Usage Time, which setup removes; automations, scripts, and dashboards that used them need to switch to CPAP Usage.
+    * Usage from the latest Sleep Record, in hours by default. As a duration sensor, it can be shown in another time unit from its entity settings.
 1. CPAP Usage 7 Day Average
 1. CPAP Usage 30 Day Average
     * Each average covers the 7 or 30 calendar days ending on the newest Sleep Record date, using the history the integration has saved. Days without a Sleep Record count as zero hours. Both averages are disabled by default. Enable either sensor from the CPAP device page in Home Assistant.
