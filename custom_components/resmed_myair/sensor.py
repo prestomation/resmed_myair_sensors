@@ -481,6 +481,12 @@ class MyAirUsageSensor(MyAirBaseSensor):
         self._attr_native_value = value
 
 
+_USAGE_AVERAGE_ICONS: Final[Mapping[int, str]] = {
+    7: "mdi:calendar-week",
+    30: "mdi:calendar-month",
+}
+
+
 class MyAirUsageAverageSensor(MyAirBaseSensor):
     """Expose average nightly usage over the calendar days ending at the newest Sleep Record."""
 
@@ -503,6 +509,7 @@ class MyAirUsageAverageSensor(MyAirBaseSensor):
             native_unit_of_measurement="h",
             state_class=SensorStateClass.MEASUREMENT,
             entity_registry_enabled_default=False,
+            icon=_USAGE_AVERAGE_ICONS.get(days),
         )
 
         super().__init__(f"CPAP Usage {days} Day Average", desc, coordinator)

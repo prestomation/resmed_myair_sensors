@@ -263,11 +263,11 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
         assert entity_id is not None
         state = hass.states.get(entity_id)
         assert state is not None
-        averages[days] = state.state
+        averages[days] = (state.state, state.attributes["icon"])
 
     # February 25 to March 3: 12 hours over 7 days. The 30 days from February 2
     # add February 20 only: 20 hours over 30 days. Missing nights count as zero.
-    assert averages == {7: "1.71", 30: "0.67"}
+    assert averages == {7: ("1.71", "mdi:calendar-week"), 30: ("0.67", "mdi:calendar-month")}
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
