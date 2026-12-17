@@ -428,6 +428,10 @@ class MyAirDeviceSensor(MyAirRawSensor):
 class MyAirUsageSensor(MyAirBaseSensor):
     """Expose the newest Sleep Record's CPAP usage in hours."""
 
+    # The daily rows repeat saved history and imported statistics, and are about
+    # 10 KB at 90 days, close to Recorder's 16 KB attribute limit.
+    _unrecorded_attributes = frozenset({"daily_usage_hours", "daily_usage_hours_retained_days"})
+
     def __init__(
         self,
         coordinator: MyAirDataUpdateCoordinator,

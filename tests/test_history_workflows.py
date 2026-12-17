@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from homeassistant.components.recorder import Recorder, get_instance
+from homeassistant.components.recorder.history import get_last_state_changes
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -360,3 +361,38 @@ async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssist
         average = registry.async_get(average_id)
         assert average is not None
         assert average.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+
+
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_recorder_omits_daily_usage_rows_from_cpap_usage_history(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Keep the daily usage rows on the live state but out of Recorder history.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder holding state history.
+        hass (HomeAssistant): Home Assistant instance running the entry.
+    """
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await recorder_mock.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage"
+    )
+    assert entity_id is not None
+    live = hass.states.get(entity_id)
+    assert live is not None
+    assert len(live.attributes["daily_usage_hours"]) == 3
+    assert "daily_usage_hours_retained_days" in live.attributes
+
+    history = await get_instance(hass).async_add_executor_job(
+        get_last_state_changes, hass, 1, entity_id
+    )
+    recorded = history[entity_id][-1].attributes
+    assert "daily_usage_hours" not in recorded
+    assert "daily_usage_hours_retained_days" not in recorded
+    assert recorded["daily_usage_hours_available_days"] == 3
+    assert recorded["historical_statistic_id"] == _USAGE_STAT
