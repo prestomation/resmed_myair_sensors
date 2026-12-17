@@ -196,8 +196,9 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     assert _state(hass, entry, NIGHTLY_TIMELINE_KEY) == _DATE
     assert _state(hass, entry, "ahi") == "0.6"
     assert _state(hass, entry, "usageHours") == "7.0"
-    assert _state(hass, entry, "usageHoursAverage7") == "7.0"
-    assert _state(hass, entry, "usageHoursAverage30") == "7.0"
+    # One 7-hour night; the other days of each window count as zero.
+    assert _state(hass, entry, "usageHoursAverage7") == "1.0"
+    assert _state(hass, entry, "usageHoursAverage30") == "0.23"
     myair.sleep_records.reset_mock()
     myair.timeline.reset_mock()
 

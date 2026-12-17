@@ -532,29 +532,27 @@ class MyAirUsageHoursAverageSensor(MyAirBaseSensor):
         """Average saved nightly usage over the configured calendar window.
 
         The window ends at the newest saved Sleep Record date. Days in the window
-        without a Sleep Record or valid usage are left out of the average.
+        without a Sleep Record or valid usage count as zero hours.
 
         Args:
             data (MyAirCoordinatorData): Snapshot for the Configured CPAP Device.
         """
         history = self.coordinator.sleep_history
-        usage_hours: list[float] = []
-        if history:
-            # Saved history is chronological and its dates are ISO strings.
-            first_day = (
-                date.fromisoformat(history[-1]["startDate"]) - timedelta(days=self._days - 1)
-            ).isoformat()
-            usage_hours = [
-                usage_minutes_to_hours(record["totalUsage"])
-                for record in history
-                if record["startDate"] >= first_day and record.get("totalUsage") is not None
-            ]
-        if not usage_hours:
+        if not history:
             self._attr_native_value = None
             self._available = False
             return
 
-        self._attr_native_value = round(sum(usage_hours) / len(usage_hours), 2)
+        # Saved history is chronological and its dates are ISO strings.
+        first_day = (
+            date.fromisoformat(history[-1]["startDate"]) - timedelta(days=self._days - 1)
+        ).isoformat()
+        total_hours = sum(
+            usage_minutes_to_hours(record["totalUsage"])
+            for record in history
+            if record["startDate"] >= first_day and record.get("totalUsage") is not None
+        )
+        self._attr_native_value = round(total_hours / self._days, 2)
         self._available = True
 
 

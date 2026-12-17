@@ -251,8 +251,9 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
         assert state is not None
         averages[days] = state.state
 
-    # February 25 to March 3 has three nights; the 30 days add February 20 only.
-    assert averages == {7: "4.0", 30: "5.0"}
+    # February 25 to March 3: 12 hours over 7 days. The 30 days from February 2
+    # add February 20 only: 20 hours over 30 days. Missing nights count as zero.
+    assert averages == {7: "1.71", 30: "0.67"}
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
@@ -287,16 +288,16 @@ async def test_failed_statistics_import_is_retried_at_next_refresh(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
-async def test_usage_averages_are_unavailable_without_valid_usage(
+async def test_usage_averages_are_unavailable_without_saved_history(
     hass: HomeAssistant, records: list[dict[str, Any]]
 ) -> None:
-    """Report no average when no saved night in the window has valid usage.
+    """Report no average before any Sleep Record has been saved.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
     """
-    records[:] = [{"startDate": "2026-03-03", "totalUsage": "invalid", "ahi": 1.0}]
+    records.clear()
     entry = _entry()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)

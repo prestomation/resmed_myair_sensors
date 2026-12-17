@@ -44,7 +44,7 @@ When myAir revises a recent Sleep Record, the integration updates that night's s
 1. CPAP Usage Hours
 1. CPAP Usage Hours 7 Day Average
 1. CPAP Usage Hours 30 Day Average
-    * Each average covers the 7 or 30 calendar days ending on the newest Sleep Record date, using the history the integration has saved. Days without a Sleep Record are left out of the average.
+    * Each average covers the 7 or 30 calendar days ending on the newest Sleep Record date, using the history the integration has saved. Days without a Sleep Record count as zero hours.
 1. CPAP Mask On/Off Count
 1. CPAP Current Data Date
     * The date assigned by myAir to the latest sleep record, including a record with zero usage.
