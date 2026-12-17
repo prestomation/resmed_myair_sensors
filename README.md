@@ -49,7 +49,7 @@ When myAir revises a recent Sleep Record, the integration updates that night's s
 1. CPAP Current Data Date
     * The date assigned by myAir to the latest sleep record, including a record with zero usage.
 1. CPAP Mask Leak
-1. CPAP myAir Total Score
+1. CPAP Total myAir Score
 1. CPAP Time in Apnea
     * The duration in seconds myAir reports for the Current Data Date. This sensor is disabled by default. Enabling it adds a nightly timeline request on each refresh.
 1. CPAP Nightly Timeline
