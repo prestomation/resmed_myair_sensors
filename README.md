@@ -17,9 +17,25 @@ This integration creates sensors from your myAir CPAP data like AHI Events/hr, U
 
 By the nature of CPAP data, sensors will only update once per day (assuming your CPAP is used every day). For this reason, the integration only polls every 30 minutes. A service exists for each config that will force update if you want to automate the sync after you wake up.
 
-For nightly metrics, the integration also imports dated myAir records into Home Assistant recorder statistics. This lets you graph nightly usage hours, AHI, mask on/off count, mask leak, and sleep score with the standard `statistics-graph` card instead of relying on a sensor that appears to increase and reset. The CPAP Usage sensor exposes imported daily data in its `daily_usage_hours` attribute for custom dashboard cards. Each night is stored as its own value, so choose the `mean` statistic type in the card to show daily bars. With a weekly or monthly period, the same card shows the nightly average. Usage counts a night without a Sleep Record as zero hours, like the usage averages; the other metrics skip it. If Home Assistant is offline for more than about a month, the older nights it missed stay empty.
+## Nightly graphs
 
-When myAir revises a recent Sleep Record, the integration updates that night's statistics. Custom cards can read mask leak in L/min from each row's `mask_leak_l_min` field.
+The integration saves each night's usage, AHI, mask on/off count, mask leak, and myAir score to Home Assistant's long-term statistics, under the date myAir assigned to it. If myAir later revises a recent night, the graph updates too.
+
+To graph them:
+
+1. Add a `statistics-graph` card to a dashboard.
+1. When you add a statistic, search for `myAir` and pick an entry with **ResMed myAir CPAP Sensors** under its name, such as **CPAP Usage**. An entry that shows your CPAP device or its area under its name is the sensor's own history, which is not matched to the night.
+1. Set **Period** to **Day** to show each night.
+1. Under **Show stat types**, choose **Mean**.
+
+If you set **Period** to **Week** or **Month** instead, **Mean** is the nightly average, and you can add **Min** and **Max** to see the lowest and highest nights.
+
+* Nightly statistics start with about the last month of myAir data when you first install or upgrade to a version that has them. Older history stays in the sensor's own statistics.
+* Usage counts a night without a Sleep Record as zero hours, like the usage averages. The other metrics skip it.
+* Nights before your first saved night stay empty in the graph, but the usage averages count them as zero.
+* If Home Assistant is offline for more than about a month, the older nights it missed stay empty.
+
+For custom dashboard cards, the CPAP Usage sensor has a `daily_usage_hours` attribute with up to 90 days of nightly details. Mask leak is in each row's `mask_leak_l_min` field, in L/min.
 
 ## Installation via HACS
 
