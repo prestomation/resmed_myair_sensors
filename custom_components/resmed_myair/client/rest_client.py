@@ -155,7 +155,12 @@ class RESTClient(MyAirClient):
 
     @property
     def device_token(self) -> str | None:
-        """Expose the remembered-device token that should be saved in config entries."""
+        """Expose the remembered-device token that should be saved in config entries.
+
+        Returns:
+            str | None: DT cookie value from the auth client, or ``None`` when no
+                remembered device is known.
+        """
         return self._auth.device_token
 
     async def connect(self, initial: bool | None = False, *, force: bool = False) -> str:

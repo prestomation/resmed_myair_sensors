@@ -175,7 +175,11 @@ class MyAirAuthSession:
 
     @property
     def access_token(self) -> str | None:
-        """Expose the bearer token used for AppSync and userinfo requests."""
+        """Expose the bearer token used for AppSync and userinfo requests.
+
+        Returns:
+            str | None: Current access token, or ``None`` before an OAuth exchange.
+        """
         return self._access_token
 
     @access_token.setter
@@ -189,7 +193,11 @@ class MyAirAuthSession:
 
     @property
     def id_token(self) -> str | None:
-        """Expose the ID token that contains myAir region claims."""
+        """Expose the ID token that contains myAir region claims.
+
+        Returns:
+            str | None: Current ID token, or ``None`` before an OAuth exchange.
+        """
         return self._id_token
 
     @id_token.setter
@@ -203,7 +211,12 @@ class MyAirAuthSession:
 
     @property
     def state_token(self) -> str | None:
-        """Expose the Okta state token needed to continue MFA verification."""
+        """Expose the Okta state token needed to continue MFA verification.
+
+        Returns:
+            str | None: State token from primary authentication, or ``None`` when no MFA
+                challenge is pending.
+        """
         return self._state_token
 
     @state_token.setter
@@ -217,7 +230,12 @@ class MyAirAuthSession:
 
     @property
     def session_token(self) -> str | None:
-        """Expose the Okta session token exchanged for OAuth tokens."""
+        """Expose the Okta session token exchanged for OAuth tokens.
+
+        Returns:
+            str | None: Session token from password or MFA authentication, or ``None``
+                before authentication succeeds.
+        """
         return self._session_token
 
     @session_token.setter
@@ -231,7 +249,11 @@ class MyAirAuthSession:
 
     @property
     def device_token(self) -> str | None:
-        """Expose the remembered-device DT cookie used to reduce MFA prompts."""
+        """Expose the remembered-device DT cookie used to reduce MFA prompts.
+
+        Returns:
+            str | None: DT cookie value, or ``None`` when no remembered device is known.
+        """
         return self._cookie_dt
 
     @device_token.setter
@@ -245,7 +267,11 @@ class MyAirAuthSession:
 
     @property
     def _cookies(self) -> dict[str, Any]:
-        """Build the auth cookie map expected by Okta requests."""
+        """Build the auth cookie map expected by Okta requests.
+
+        Returns:
+            dict[str, Any]: The ``DT`` and ``sid`` cookies that are currently set.
+        """
         cookies: dict[str, Any] = {}
         if self._cookie_dt:
             cookies["DT"] = self._cookie_dt
@@ -255,7 +281,11 @@ class MyAirAuthSession:
 
     @property
     def region_config(self) -> RegionConfig:
-        """Expose endpoint and client IDs for the configured myAir region."""
+        """Expose endpoint and client IDs for the configured myAir region.
+
+        Returns:
+            RegionConfig: Region configuration used for auth requests.
+        """
         return self._region_config
 
     @region_config.setter
@@ -271,7 +301,11 @@ class MyAirAuthSession:
 
     @property
     def email_factor_id(self) -> str:
-        """Expose the Okta email factor used when triggering MFA."""
+        """Expose the Okta email factor used when triggering MFA.
+
+        Returns:
+            str: Email factor ID for MFA verification requests.
+        """
         return self._email_factor_id
 
     @email_factor_id.setter
@@ -285,7 +319,11 @@ class MyAirAuthSession:
 
     @property
     def mfa_url(self) -> str:
-        """Expose the Okta endpoint for the active MFA challenge."""
+        """Expose the Okta endpoint for the active MFA challenge.
+
+        Returns:
+            str: Fully qualified Okta factor verification URL.
+        """
         return self._mfa_url
 
     @mfa_url.setter
@@ -299,7 +337,11 @@ class MyAirAuthSession:
 
     @property
     def cookie_sid(self) -> str | None:
-        """Expose the Okta session cookie captured during auth redirects."""
+        """Expose the Okta session cookie captured during auth redirects.
+
+        Returns:
+            str | None: ``sid`` cookie value, or ``None`` when unavailable.
+        """
         return self._cookie_sid
 
     @cookie_sid.setter
@@ -313,7 +355,11 @@ class MyAirAuthSession:
 
     @property
     def uses_mfa(self) -> bool:
-        """Expose whether the current account required MFA during authn."""
+        """Expose whether the current account required MFA during authn.
+
+        Returns:
+            bool: ``True`` when Okta returned ``MFA_REQUIRED`` for the active auth flow.
+        """
         return self._uses_mfa
 
     @uses_mfa.setter
@@ -327,12 +373,20 @@ class MyAirAuthSession:
 
     @property
     def cookies(self) -> dict[str, Any]:
-        """Expose the current Okta cookies without allowing direct mutation."""
+        """Expose the current Okta cookies without allowing direct mutation.
+
+        Returns:
+            dict[str, Any]: A new mapping of the ``DT`` and ``sid`` cookies that are set.
+        """
         return self._cookies
 
     @property
     def json_headers(self) -> dict[str, Any]:
-        """Expose the JSON headers sent to Okta auth endpoints."""
+        """Expose the JSON headers sent to Okta auth endpoints.
+
+        Returns:
+            dict[str, Any]: Header mapping used for JSON auth requests.
+        """
         return self._json_headers
 
     @json_headers.setter
