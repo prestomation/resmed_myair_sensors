@@ -14,7 +14,6 @@ from homeassistant.components.recorder.models import (
 )
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
-    async_update_statistics_metadata,
     get_last_statistics,
     statistics_during_period,
 )
@@ -228,6 +227,9 @@ async def async_import_historical_statistics(
                 value, statistic_desc.round_digits
             )
 
+    if not values:
+        return
+
     is_cumulative = statistic_desc.import_mode == "sum"
 
     metadata = cast(
@@ -243,17 +245,6 @@ async def async_import_historical_statistics(
             "unit_of_measurement": statistic_desc.unit_of_measurement,
         },
     )
-
-    if statistic_desc.unit_of_measurement is not None or statistic_desc.unit_class is not None:
-        async_update_statistics_metadata(
-            hass,
-            statistic_id,
-            new_unit_class=statistic_desc.unit_class,
-            new_unit_of_measurement=statistic_desc.unit_of_measurement,
-        )
-
-    if not values:
-        return
 
     if is_cumulative:
         statistics = await _async_build_usage_sums(

@@ -8,7 +8,7 @@ from pathlib import Path
 import threading
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import Recorder, get_instance
@@ -217,64 +217,6 @@ async def test_async_import_historical_statistics_skips_without_recorder(
     )
 
     get_instance.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_async_import_historical_statistics_repairs_metadata_without_new_rows(
-    hass: HomeAssistant,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Known statistic units repair existing metadata without importing a new row.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance supplied to the importer.
-        monkeypatch (pytest.MonkeyPatch): Pytest patch fixture used for recorder doubles.
-    """
-    statistic_id = "resmed_myair:sn123_usage_sum"
-    metadata_updates: list[dict[str, Any]] = []
-    imported: list[dict[str, Any]] = []
-
-    def add_external_statistics(
-        hass: HomeAssistant,
-        metadata: dict[str, Any],
-        statistics: list[dict[str, Any]],
-    ) -> None:
-        """Capture attempted historical statistic additions.
-
-        Args:
-            hass (HomeAssistant): Home Assistant instance supplied to the importer.
-            metadata (dict[str, Any]): Metadata for the external statistic.
-            statistics (list[dict[str, Any]]): New statistic rows to add.
-        """
-        imported.extend(statistics)
-
-    executor = AsyncMock()
-    hass.data[recorder.DATA_INSTANCE] = SimpleNamespace(async_add_executor_job=executor)
-    monkeypatch.setattr(recorder, "async_add_external_statistics", add_external_statistics)
-    monkeypatch.setattr(
-        recorder,
-        "async_update_statistics_metadata",
-        lambda hass, statistic_id, **kwargs: metadata_updates.append(
-            {"statistic_id": statistic_id, **kwargs}
-        ),
-    )
-
-    await recorder.async_import_historical_statistics(
-        hass,
-        [MyAirSleepRecord.from_api({"startDate": "2026-03-01", "totalUsage": "invalid"})],
-        statistic_id,
-        recorder.HISTORICAL_STATISTICS["usage"],
-    )
-
-    assert metadata_updates == [
-        {
-            "statistic_id": statistic_id,
-            "new_unit_class": "duration",
-            "new_unit_of_measurement": "h",
-        }
-    ]
-    assert imported == []
-    executor.assert_not_awaited()
 
 
 @pytest.mark.asyncio
