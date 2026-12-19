@@ -13,8 +13,10 @@ from custom_components.resmed_myair import (
 )
 from custom_components.resmed_myair.const import (
     DEVICE_SENSOR_DESCRIPTIONS,
+    NIGHTLY_TIMELINE_KEY,
     PLATFORMS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
+    TIME_IN_APNEA_KEY,
 )
 from custom_components.resmed_myair.sensor import (
     MyAirDeviceSensor,
@@ -584,16 +586,15 @@ async def test_async_setup_entry_registers_all_sensors(
     config_entry.runtime_data = instance
     await sensor_platform.async_setup_entry(hass, config_entry, fake_add_entities)
 
-    # Should include all device, sleep record, and synthesized sensors
-    assert any(isinstance(e, MyAirSleepRecordSensor) for e in added_entities)
-    assert any(isinstance(e, MyAirDeviceSensor) for e in added_entities)
-    assert any(isinstance(e, MyAirMostRecentSleepDate) for e in added_entities)
-    assert {"usage", "usageAverage7", "usageAverage30"} <= {
-        entity.sensor_key for entity in added_entities
-    }
-    expected_count = (
-        len(DEVICE_SENSOR_DESCRIPTIONS)
-        + len(SLEEP_RECORD_SENSOR_DESCRIPTIONS)
-        + 6  # Three upstream synthesized sensors plus usage and its two averages.
+    described = [*DEVICE_SENSOR_DESCRIPTIONS.values(), *SLEEP_RECORD_SENSOR_DESCRIPTIONS.values()]
+    assert sorted(entity.sensor_key for entity in added_entities) == sorted(
+        [
+            *(description.key for description in described),
+            "usage",
+            "usageAverage7",
+            "usageAverage30",
+            "mostRecentSleepDate",
+            TIME_IN_APNEA_KEY,
+            NIGHTLY_TIMELINE_KEY,
+        ]
     )
-    assert len(added_entities) == expected_count
