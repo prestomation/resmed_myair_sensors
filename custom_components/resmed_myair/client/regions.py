@@ -20,27 +20,47 @@ class RegionConfig:
 
     @property
     def authn_url(self) -> str:
-        """Build the Okta primary-authentication endpoint URL."""
+        """Build the Okta primary-authentication endpoint URL.
+
+        Returns:
+            str: Okta ``/api/v1/authn`` URL for this region.
+        """
         return f"https://{self.okta_url}/api/v1/authn"
 
     @property
     def authorize_url(self) -> str:
-        """Build the Okta authorization-code endpoint URL."""
+        """Build the Okta authorization-code endpoint URL.
+
+        Returns:
+            str: Okta ``/v1/authorize`` URL for this region's auth server.
+        """
         return f"https://{self.okta_url}/oauth2/{self.auth_server_id}/v1/authorize"
 
     @property
     def token_url(self) -> str:
-        """Build the Okta token-exchange endpoint URL."""
+        """Build the Okta token-exchange endpoint URL.
+
+        Returns:
+            str: Okta ``/v1/token`` URL for this region's auth server.
+        """
         return f"https://{self.okta_url}/oauth2/{self.auth_server_id}/v1/token"
 
     @property
     def introspect_url(self) -> str:
-        """Build the Okta access-token introspection endpoint URL."""
+        """Build the Okta access-token introspection endpoint URL.
+
+        Returns:
+            str: Okta ``/v1/introspect`` URL for this region's auth server.
+        """
         return f"https://{self.okta_url}/oauth2/{self.auth_server_id}/v1/introspect"
 
     @property
     def userinfo_url(self) -> str:
-        """Build the Okta userinfo endpoint URL used for account checks."""
+        """Build the Okta userinfo endpoint URL used for account checks.
+
+        Returns:
+            str: Okta ``/v1/userinfo`` URL for this region's auth server.
+        """
         return f"https://{self.okta_url}/oauth2/{self.auth_server_id}/v1/userinfo"
 
     def mfa_url(self, email_factor_id: str | None = None) -> str:

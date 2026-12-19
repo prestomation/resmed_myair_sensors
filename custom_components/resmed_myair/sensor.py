@@ -205,7 +205,11 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
 
     @property
     def available(self) -> bool:
-        """Return whether the latest coordinator payload contained this sensor's data."""
+        """Return whether the latest coordinator payload contained this sensor's data.
+
+        Returns:
+            bool: ``True`` when the latest refresh supplied a usable value.
+        """
         return self._available
 
     async def async_added_to_hass(self) -> None:

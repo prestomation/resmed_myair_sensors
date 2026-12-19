@@ -80,7 +80,11 @@ class MyAirGraphQLClient:
 
     @property
     def country_code(self) -> str | None:
-        """Expose the cached myAir country code used for AppSync headers."""
+        """Expose the cached myAir country code used for AppSync headers.
+
+        Returns:
+            str | None: Country code from the ID token, or ``None`` before it is known.
+        """
         return self._country_code
 
     @country_code.setter
