@@ -275,18 +275,7 @@ async def test_async_import_historical_statistics_sorts_records_for_cumulative_s
             MyAirSleepRecord.from_api({"startDate": "2026-03-05", "totalUsage": True}),
         ],
         "resmed_myair:sn123_usage_sum",
-        recorder.HistoricalStatisticDescription(
-            name="CPAP Usage",
-            unit_of_measurement="h",
-            value_fn=lambda record: (
-                recorder.usage_minutes_to_hours(record["totalUsage"])
-                if "totalUsage" in record
-                else None
-            ),
-            unit_class="duration",
-            import_mode="sum",
-            round_digits=2,
-        ),
+        recorder.HISTORICAL_STATISTICS["usage"],
     )
 
     assert [stat["start"].date().isoformat() for stat in imported] == [
@@ -351,14 +340,7 @@ async def test_async_import_historical_statistics_repairs_metadata_without_new_r
         hass,
         [MyAirSleepRecord.from_api({"startDate": "2026-03-01", "totalUsage": "invalid"})],
         statistic_id,
-        recorder.HistoricalStatisticDescription(
-            name="CPAP Usage",
-            unit_of_measurement="h",
-            value_fn=lambda record: None,
-            unit_class="duration",
-            import_mode="sum",
-            round_digits=2,
-        ),
+        recorder.HISTORICAL_STATISTICS["usage"],
     )
 
     assert metadata_updates == [
@@ -389,18 +371,7 @@ async def test_async_import_historical_statistics_revises_existing_nights(
     serial = "SN123"
     usage_stat = "resmed_myair:sn123_usage_sum"
     ahi_stat = "resmed_myair:sn123_ahi"
-    usage_description = recorder.HistoricalStatisticDescription(
-        name="CPAP Usage",
-        unit_of_measurement="h",
-        value_fn=lambda record: (
-            recorder.usage_minutes_to_hours(record["totalUsage"])
-            if "totalUsage" in record
-            else None
-        ),
-        unit_class="duration",
-        import_mode="sum",
-        round_digits=2,
-    )
+    usage_description = recorder.HISTORICAL_STATISTICS["usage"]
     ahi_description = recorder.HISTORICAL_STATISTICS["ahi"]
 
     async def import_window(records: list[dict[str, Any]]) -> None:

@@ -376,7 +376,7 @@ async def async_get_sleep_history_from_recorder(
     if DATA_INSTANCE not in hass.data:
         return []
 
-    statistic_id = _usage_hours_sum_statistic_id(serial_number)
+    statistic_id = historical_statistic_id(serial_number, USAGE_KEY, "sum")
     state_statistic_ids = {
         _recorder_state_statistic_id(serial_number, sensor_key)
         for sensor_key in _STATE_STATISTIC_OPTIONS
@@ -513,18 +513,6 @@ def _coerce_stat_number(value: Any) -> float | int | None:
         return float(value)
     except TypeError, ValueError:
         return None
-
-
-def _usage_hours_sum_statistic_id(serial_number: str) -> str:
-    """Build the recorder statistic ID for usage hours.
-
-    Args:
-        serial_number (str): Flow generator serial number.
-
-    Returns:
-        str: Usage-hours cumulative statistic ID.
-    """
-    return historical_statistic_id(serial_number, USAGE_KEY, "sum")
 
 
 def _recorder_state_statistic_id(serial_number: str, sensor_key: str) -> str:
