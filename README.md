@@ -26,9 +26,11 @@ To graph them:
 1. Add a `statistics-graph` card to a dashboard.
 1. When you add a statistic, search for `myAir` and pick an entry with **ResMed myAir CPAP Sensors** under its name, such as **CPAP Usage**. An entry that shows your CPAP device or its area under its name is the sensor's own history, which is not matched to the night.
 1. Set **Period** to **Day** to show each night.
-1. Under **Show stat types**, choose **Mean**.
+1. Under **Show stat types**, keep **Mean**. Each night is a single value, so **Min** and **Max** draw the same line when **Period** is **Day**.
 
-If you set **Period** to **Week** or **Month** instead, **Mean** is the nightly average, and you can add **Min** and **Max** to see the lowest and highest nights.
+<img src="docs/images/nightly-graph.png" alt="Statistics graph card settings with Period set to Day and the CPAP Usage statistic selected, next to a line graph of nightly usage hours" width="600">
+
+If you set **Period** to **Week** or **Month** instead, **Mean** is the nightly average, and **Min** and **Max** show the lowest and highest nights.
 
 * Nightly statistics start with about the last month of myAir data when you first install or upgrade to a version that has them. Older history stays in the sensor's own statistics.
 * Usage counts a night without a Sleep Record as zero hours, like the usage averages. The other metrics skip it.
