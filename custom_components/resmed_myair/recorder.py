@@ -32,6 +32,7 @@ from .const import (
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     MAX_HISTORY_DAYS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
+    USAGE_KEY,
 )
 from .models import MyAirSleepRecord
 
@@ -49,9 +50,6 @@ class HistoricalStatisticDescription:
     unit_class: str | None = None
     import_mode: str = "state"
     round_digits: int | None = None
-
-
-USAGE_KEY = "usage"
 
 
 def _record_number(field: str) -> Callable[[Mapping[str, Any]], float | int | None]:

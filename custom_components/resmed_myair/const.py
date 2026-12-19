@@ -21,6 +21,7 @@ MAX_HISTORY_DAYS = 400
 MAX_DAILY_USAGE_ATTRIBUTE_DAYS = 90
 # Keys of sensors replaced by CPAP Usage; setup removes their registry entries.
 RETIRED_SENSOR_KEYS: tuple[str, ...] = ("totalUsage", "usageTime")
+USAGE_KEY = "usage"
 TIME_IN_APNEA_KEY = "totalSecondsInApnea"
 NIGHTLY_TIMELINE_KEY = "nightlyTimeline"
 # Opt-in sensors that need a Nightly Therapy Timeline request at each refresh.

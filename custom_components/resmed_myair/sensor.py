@@ -30,13 +30,13 @@ from .const import (
     SLEEP_RECORD_INDEX_FIELDS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
     TIME_IN_APNEA_KEY,
+    USAGE_KEY,
     VERSION,
 )
 from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
 from .models import MyAirCoordinatorData, MyAirDevice, MyAirSleepRecord
 from .recorder import (
     HISTORICAL_STATISTICS,
-    USAGE_KEY,
     build_daily_usage_hours,
     historical_statistic_id,
     usage_minutes_to_hours,
