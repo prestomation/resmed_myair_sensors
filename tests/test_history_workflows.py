@@ -418,7 +418,7 @@ async def test_cpap_usage_keeps_usage_minutes_history(
         DOMAIN,
         f"{DOMAIN}_{_SERIAL}_totalUsage",
         config_entry=entry,
-        suggested_object_id="bedroom_cpap_cpap_usage_minutes",
+        suggested_object_id="bedroom_cpap_cpap_usage_minutes_2",
         unit_of_measurement="min",
     ).entity_id
     usage_time_entity_id = registry.async_get_or_create(
@@ -460,7 +460,7 @@ async def test_cpap_usage_keeps_usage_minutes_history(
         average = registry.async_get(average_id)
         assert average is not None
         assert average.disabled_by == er.RegistryEntryDisabler.INTEGRATION
-    entity_id = "sensor.bedroom_cpap_cpap_usage"
+    entity_id = "sensor.bedroom_cpap_cpap_usage_2"
     state = hass.states.get(entity_id)
     assert state is not None
     assert (state.state, state.attributes["unit_of_measurement"]) == ("2.0", "h")
