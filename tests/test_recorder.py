@@ -1,15 +1,27 @@
 """Recorder platform tests for statistics unit migrations."""
 
-from datetime import UTC, date, timedelta
+import asyncio
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 import json
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
-from homeassistant.components.recorder import Recorder
-from homeassistant.components.sensor import SensorEntityDescription
+from homeassistant.components.recorder import Recorder, get_instance
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    statistics_during_period,
+)
+from homeassistant.components.recorder.tasks import RecorderTask
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -228,6 +240,9 @@ async def test_async_import_historical_statistics_sorts_records_for_cumulative_s
     metadata_updates: list[dict[str, Any]] = []
 
     class DummyRecorder:
+        async def async_block_till_done(self) -> None:
+            """Return at once because this double never queues work."""
+
         async def async_add_executor_job(
             self, func: object, *args: object
         ) -> dict[str, list[dict[str, Any]]]:
@@ -259,19 +274,8 @@ async def test_async_import_historical_statistics_sorts_records_for_cumulative_s
             MyAirSleepRecord.from_api({"startDate": "2026-3-2", "totalUsage": 30}),
             MyAirSleepRecord.from_api({"startDate": "2026-03-05", "totalUsage": True}),
         ],
-        "resmed_myair:sn123_usagehours_sum",
-        recorder.HistoricalStatisticDescription(
-            name="CPAP Usage Hours",
-            unit_of_measurement="h",
-            value_fn=lambda record: (
-                recorder.usage_minutes_to_hours(record["totalUsage"])
-                if "totalUsage" in record
-                else None
-            ),
-            unit_class="duration",
-            import_mode="sum",
-            round_digits=2,
-        ),
+        "resmed_myair:sn123_usage_sum",
+        recorder.HISTORICAL_STATISTICS["usage"],
     )
 
     assert [stat["start"].date().isoformat() for stat in imported] == [
@@ -285,7 +289,7 @@ async def test_async_import_historical_statistics_sorts_records_for_cumulative_s
     assert imported_metadata[0]["mean_type"].value == 0
     assert metadata_updates == [
         {
-            "statistic_id": "resmed_myair:sn123_usagehours_sum",
+            "statistic_id": "resmed_myair:sn123_usage_sum",
             "new_unit_class": "duration",
             "new_unit_of_measurement": "h",
         }
@@ -303,7 +307,7 @@ async def test_async_import_historical_statistics_repairs_metadata_without_new_r
         hass (HomeAssistant): Home Assistant instance supplied to the importer.
         monkeypatch (pytest.MonkeyPatch): Pytest patch fixture used for recorder doubles.
     """
-    statistic_id = "resmed_myair:sn123_usagehours_sum"
+    statistic_id = "resmed_myair:sn123_usage_sum"
     metadata_updates: list[dict[str, Any]] = []
     imported: list[dict[str, Any]] = []
 
@@ -336,14 +340,7 @@ async def test_async_import_historical_statistics_repairs_metadata_without_new_r
         hass,
         [MyAirSleepRecord.from_api({"startDate": "2026-03-01", "totalUsage": "invalid"})],
         statistic_id,
-        recorder.HistoricalStatisticDescription(
-            name="CPAP Usage Hours",
-            unit_of_measurement="h",
-            value_fn=lambda record: None,
-            unit_class="duration",
-            import_mode="sum",
-            round_digits=2,
-        ),
+        recorder.HISTORICAL_STATISTICS["usage"],
     )
 
     assert metadata_updates == [
@@ -372,24 +369,10 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         timezone (str): Home Assistant timezone for imported Sleep Record dates.
     """
     serial = "SN123"
-    usage_stat = "resmed_myair:sn123_usagehours_sum"
+    usage_stat = "resmed_myair:sn123_usage_sum"
     ahi_stat = "resmed_myair:sn123_ahi"
-    usage_description = recorder.HistoricalStatisticDescription(
-        name="CPAP Usage Hours",
-        unit_of_measurement="h",
-        value_fn=lambda record: (
-            recorder.usage_minutes_to_hours(record["totalUsage"])
-            if "totalUsage" in record
-            else None
-        ),
-        unit_class="duration",
-        import_mode="sum",
-        round_digits=2,
-    )
-    ahi_description = recorder.build_sleep_record_statistic(
-        "CPAP AHI Events Per Hour", SensorEntityDescription(key="ahi")
-    )
-    assert ahi_description is not None
+    usage_description = recorder.HISTORICAL_STATISTICS["usage"]
+    ahi_description = recorder.HISTORICAL_STATISTICS["ahi"]
 
     async def import_window(records: list[dict[str, Any]]) -> None:
         """Import both metrics and wait until Recorder has committed them.
@@ -434,3 +417,86 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         {"startDate": "2026-03-04", "totalUsage": 180, "ahi": 1.5},
         {"startDate": "2026-03-05", "totalUsage": 60, "ahi": 1.1},
     ]
+
+
+@dataclass(slots=True)
+class _BlockRecorderTask(RecorderTask):
+    """Recorder task that holds the Recorder thread until released."""
+
+    gate: threading.Event
+
+    def run(self, instance: Any) -> None:
+        """Block the Recorder thread until the gate opens.
+
+        Args:
+            instance (Any): Recorder instance executing the task.
+        """
+        self.gate.wait(10)
+
+
+@pytest.mark.asyncio
+async def test_async_import_sleep_record_statistics_waits_for_queued_import_baseline(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """An import sees the usage sums of an earlier import still queued on the Recorder.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder used for reads and writes.
+        hass (HomeAssistant): Home Assistant instance supplied to the importer.
+        enable_custom_integrations (None): Enables the custom integration loader.
+    """
+    serial = "SN1"
+    usage_stat = recorder.historical_statistic_id(serial, "usage", "sum")
+
+    gate = threading.Event()
+    recorder_mock.queue_task(_BlockRecorderTask(gate))
+    # The earlier import: one hour on each of March 1 to 3, not written yet.
+    async_add_external_statistics(
+        hass,
+        StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name="CPAP Usage",
+            source="resmed_myair",
+            statistic_id=usage_stat,
+            unit_class="duration",
+            unit_of_measurement="h",
+        ),
+        [
+            StatisticData(
+                start=datetime(2026, 3, day, tzinfo=dt_util.DEFAULT_TIME_ZONE), sum=float(day)
+            )
+            for day in (1, 2, 3)
+        ],
+    )
+    later_import = hass.async_create_task(
+        recorder.async_import_sleep_record_statistics(
+            hass,
+            serial,
+            [
+                MyAirSleepRecord.from_api({"startDate": f"2026-03-0{day}", "totalUsage": 60})
+                for day in (2, 3, 4)
+            ],
+        )
+    )
+    try:
+        # An import that does not wait for the queue reads its baseline and finishes here.
+        await asyncio.wait({later_import}, timeout=0.2)
+    finally:
+        gate.set()
+    await later_import
+    await recorder_mock.async_block_till_done()
+
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        dt_util.parse_datetime("2026-02-01T00:00:00+00:00"),
+        None,
+        {usage_stat},
+        "day",
+        None,
+        {"sum"},
+    )
+    assert [row["sum"] for row in rows[usage_stat]] == [1.0, 2.0, 3.0, 4.0]

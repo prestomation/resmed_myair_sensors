@@ -35,10 +35,9 @@ from custom_components.resmed_myair.models import (
 )
 from custom_components.resmed_myair.sensor import (
     MyAirDeviceSensor,
-    MyAirFriendlyUsageTime,
     MyAirMostRecentSleepDate,
     MyAirSleepRecordSensor,
-    MyAirUsageHoursAverageSensor,
+    MyAirUsageSensor,
     _coordinator_data,
 )
 from tests.common import MockConfigEntry
@@ -202,18 +201,18 @@ def test_coordinator_data_uses_empty_payload_for_untyped_data(raw_data: object) 
         ({}, None, False),  # No sleep_records
         ({"sleep_records": []}, None, False),  # Empty sleep_records
         ({"sleep_records": [{}]}, None, False),  # KeyError
-        ({"sleep_records": [{"totalUsage": 10}]}, "0:10", True),  # Success
-        ({"sleep_records": [{"totalUsage": -10}]}, "0:00", True),  # Negative usage, clamped
+        ({"sleep_records": [{"totalUsage": 10}]}, 0.17, True),  # Success
+        ({"sleep_records": [{"totalUsage": -10}]}, 0.0, True),  # Negative usage, clamped
     ],
 )
-def test_friendly_usage_time_all_branches(
+def test_usage_all_branches(
     data: dict[str, object],
     expected_native: object,
     expected_available: bool,
     monkeypatch: pytest.MonkeyPatch,
     coordinator_factory: CoordinatorFactory,
 ) -> None:
-    """Friendly usage sensors format minutes and handle missing records.
+    """CPAP Usage converts minutes to hours and handles missing records.
 
     Args:
         data (dict[str, object]): Coordinator payload for the parameterized case.
@@ -223,46 +222,13 @@ def test_friendly_usage_time_all_branches(
         coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
     """
     coordinator = coordinator_factory(data=data)
-    sensor = MyAirFriendlyUsageTime(coordinator)
+    sensor = MyAirUsageSensor(coordinator)
     monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
     sensor._handle_coordinator_update()
     assert sensor.available == expected_available
     # Only check native_value if available
     if expected_available:
         assert sensor.native_value == expected_native
-
-
-def test_usage_hours_average_uses_latest_dated_records(
-    coordinator_factory: CoordinatorFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Usage-hour averages use the latest valid dates in an unsorted API response.
-
-    Args:
-        coordinator_factory (CoordinatorFactory): Factory creating a data-backed
-            coordinator.
-        monkeypatch (pytest.MonkeyPatch): Pytest patch fixture for state writes.
-    """
-    coordinator = coordinator_factory(
-        data={
-            "sleep_records": [
-                {"startDate": "2026-03-10", "totalUsage": "60.0"},
-                {"startDate": "2099-01-01", "totalUsage": 600},
-                {"startDate": "2026-03-01", "totalUsage": 600},
-                {"startDate": "invalid", "totalUsage": 600},
-                {"startDate": "2026-03-08", "totalUsage": "abc"},
-                {"startDate": "2026-03-09", "totalUsage": True},
-                {"startDate": "2026-3-2", "totalUsage": 120},
-            ]
-        }
-    )
-    sensor = MyAirUsageHoursAverageSensor(coordinator, days=2)
-    monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
-
-    sensor._handle_coordinator_update()
-
-    assert sensor.available is True
-    assert sensor.native_value == 1.5
 
 
 @pytest.mark.parametrize(

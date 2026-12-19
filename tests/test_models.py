@@ -47,16 +47,7 @@ def test_sleep_record_parses_usage_and_start_date() -> None:
 
     assert record.start_date == date(2024, 7, 18)
     assert record.total_usage_minutes == 125
-    assert record.friendly_usage_time == "2:05"
     assert record.native_value("ahi") == 1.2
-
-
-def test_negative_usage_is_clamped_for_friendly_display() -> None:
-    """Negative usage values are clamped to zero for display helpers."""
-    record = MyAirSleepRecord.from_api({"startDate": "2024-07-18", "totalUsage": -5})
-
-    assert record.total_usage_minutes == -5
-    assert record.friendly_usage_time == "0:00"
 
 
 @pytest.mark.parametrize("raw_usage", ["not-a-number", "NaN", "Infinity", True])
@@ -69,7 +60,6 @@ def test_invalid_usage_values_are_ignored(raw_usage: str | bool) -> None:
     record = MyAirSleepRecord.from_api({"startDate": "2024-07-18", "totalUsage": raw_usage})
 
     assert record.total_usage_minutes is None
-    assert record.friendly_usage_time is None
     assert record.has_usage is False
 
 
@@ -122,7 +112,6 @@ def test_coordinator_data_exposes_latest_and_most_recent_used_date() -> None:
                 "raw": {},
                 "start_date": None,
                 "total_usage_minutes": None,
-                "friendly_usage_time": None,
                 "has_usage": False,
             },
             id="sleep-record-empty",
@@ -134,7 +123,6 @@ def test_coordinator_data_exposes_latest_and_most_recent_used_date() -> None:
                 "raw": {},
                 "start_date": None,
                 "total_usage_minutes": None,
-                "friendly_usage_time": None,
                 "has_usage": False,
             },
             id="sleep-record-none",
@@ -198,7 +186,6 @@ def test_sleep_record_with_unparsable_start_date_has_none_start_date(
 
     assert record.start_date is None
     assert record.total_usage_minutes == 30
-    assert record.friendly_usage_time == "0:30"
     assert record.has_usage is True
 
 
@@ -222,7 +209,6 @@ def test_sleep_record_with_non_int_usage_is_none() -> None:
     record = MyAirSleepRecord.from_api({"startDate": "2024-07-18", "totalUsage": True})
 
     assert record.total_usage_minutes is None
-    assert record.friendly_usage_time is None
     assert record.has_usage is False
 
 
@@ -256,7 +242,6 @@ def test_sleep_record_coerces_numeric_usage_values(
         record = MyAirSleepRecord.from_api({"startDate": "2024-07-18", "totalUsage": raw_usage})
 
     assert record.total_usage_minutes == 125
-    assert record.friendly_usage_time == "2:05"
     assert record.has_usage is True
     assert ("Truncated fractional totalUsage value to minutes" in caplog.text) is logs_truncation
 
