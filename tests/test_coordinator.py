@@ -1,13 +1,18 @@
 """Coordinator tests that protect refresh, auth, and parse fallbacks."""
 
+from collections.abc import Callable
 from datetime import timedelta
 import logging
-from unittest.mock import MagicMock, call
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, call
 
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.recorder import DATA_INSTANCE
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from custom_components.resmed_myair.client.myair_client import (
     AuthenticationError,
@@ -16,7 +21,10 @@ from custom_components.resmed_myair.client.myair_client import (
     StaleSessionError,
 )
 from custom_components.resmed_myair.const import OUTAGE_RETRY_MARGIN_SEC
-from custom_components.resmed_myair.coordinator import MyAirDataUpdateCoordinator
+from custom_components.resmed_myair.coordinator import (
+    MyAirDataUpdateCoordinator,
+    _merge_sleep_history,
+)
 from custom_components.resmed_myair.models import (
     MyAirCoordinatorData,
     MyAirDevice,
@@ -54,6 +62,160 @@ async def test_async_update_data_success(hass: MagicMock, myair_client: MagicMoc
     myair_client.connect.assert_awaited_once()
     myair_client.get_user_device_data.assert_awaited_once()
     myair_client.get_sleep_records.assert_awaited_once()
+
+
+def test_merge_sleep_history_preserves_existing_fields_for_partial_records() -> None:
+    """Partial recorder rows should not erase details already saved for a day."""
+    existing = [
+        {
+            "startDate": "2026-03-31",
+            "totalUsage": 420,
+            "ahi": 1.2,
+            "maskPairCount": 1,
+            "leakPercentile": 7,
+            "sleepScore": 91,
+        }
+    ]
+    latest = [{"startDate": "2026-03-31", "totalUsage": 421}]
+
+    merged = _merge_sleep_history(existing, latest)
+
+    assert merged == [
+        {
+            "startDate": "2026-03-31",
+            "totalUsage": 421,
+            "ahi": 1.2,
+            "maskPairCount": 1,
+            "leakPercentile": 7,
+            "sleepScore": 91,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("device_available", [True, False])
+async def test_async_update_data_recovers_sleep_details_from_recorder(
+    hass: MagicMock,
+    myair_client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    device_available: bool,
+) -> None:
+    """Coordinator should recover historical details from existing recorder statistics.
+
+    Args:
+        hass (MagicMock): Home Assistant instance supplied to the coordinator.
+        myair_client (MagicMock): Client double returning device and sleep data.
+        monkeypatch (pytest.MonkeyPatch): Pytest patch fixture used for the recorder.
+        device_available (bool): Whether the device metadata request returns a payload.
+    """
+    serial = "23172442329"
+    if device_available:
+        myair_client.get_user_device_data.return_value = MyAirDevice.from_api(
+            {"serialNumber": serial}
+        )
+    else:
+        myair_client.get_user_device_data.side_effect = ParsingError("Device unavailable")
+    myair_client.get_sleep_records.return_value = []
+    hass.data[DATA_INSTANCE] = object()
+    coordinator = MyAirDataUpdateCoordinator(hass, MagicMock(unique_id=serial), myair_client)
+    coordinator._sleep_history_store.async_save = AsyncMock()  # type: ignore[method-assign]
+
+    class DummyRecorder:
+        async def async_add_executor_job(
+            self, func: Callable[..., Any], *args: object
+        ) -> dict[str, list[dict[str, object]]]:
+            return {
+                "resmed_myair:23172442329_usagehours_sum": [
+                    {
+                        "start": dt_util.parse_datetime("2026-02-27T08:00:00+00:00"),
+                        "change": 7.33,
+                    }
+                ],
+                "resmed_myair:23172442329_ahi": [
+                    {
+                        "start": dt_util.parse_datetime("2026-02-27T08:00:00+00:00"),
+                        "state": 1.2,
+                    }
+                ],
+                "resmed_myair:23172442329_maskpaircount": [
+                    {
+                        "start": dt_util.parse_datetime("2026-02-27T08:00:00+00:00"),
+                        "state": 2.0,
+                    }
+                ],
+                "resmed_myair:23172442329_leakpercentile": [
+                    {
+                        "start": dt_util.parse_datetime("2026-02-27T08:00:00+00:00"),
+                        "state": 5.5,
+                    }
+                ],
+                "resmed_myair:23172442329_sleepscore": [
+                    {
+                        "start": dt_util.parse_datetime("2026-02-27T08:00:00+00:00"),
+                        "state": 88.0,
+                    }
+                ],
+            }
+
+    executor = AsyncMock(side_effect=DummyRecorder().async_add_executor_job)
+    monkeypatch.setattr(
+        "custom_components.resmed_myair.recorder.get_instance",
+        lambda hass: SimpleNamespace(async_add_executor_job=executor),
+    )
+
+    coordinator.data = await coordinator._async_update_data()
+
+    assert coordinator.data.serial == serial
+    assert coordinator.chart_sleep_records == [
+        {
+            "startDate": "2026-02-27",
+            "totalUsage": 440,
+            "ahi": 1.2,
+            "maskPairCount": 2.0,
+            "leakPercentile": 5.5,
+            "sleepScore": 88.0,
+        }
+    ]
+    myair_client.get_sleep_records.return_value = [
+        MyAirSleepRecord.from_api({"startDate": "2026-02-27", "totalUsage": "360.0", "ahi": 2.5})
+    ]
+    coordinator.data = await coordinator._async_update_data()
+    myair_client.get_sleep_records.return_value = []
+    coordinator.data = await coordinator._async_update_data()
+
+    assert coordinator.chart_sleep_records[0]["totalUsage"] == 360
+    assert coordinator.chart_sleep_records[0]["ahi"] == 2.5
+    executor.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_recorder_recovery_error_does_not_fail_cloud_refresh(
+    hass: MagicMock, myair_client: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Cloud data stays available when the history query fails.
+
+    Args:
+        hass (MagicMock): Home Assistant instance supplied to the coordinator.
+        myair_client (MagicMock): Client double returning a valid Sleep Record.
+        caplog (pytest.LogCaptureFixture): Captured log messages for recovery.
+    """
+    serial = "SN123"
+    myair_client.get_user_device_data.return_value = MyAirDevice.from_api({"serialNumber": serial})
+    myair_client.get_sleep_records.return_value = [
+        MyAirSleepRecord.from_api({"startDate": "2026-03-01", "totalUsage": 360})
+    ]
+    executor = AsyncMock(side_effect=SQLAlchemyError("Recorder unavailable"))
+    hass.data[DATA_INSTANCE] = SimpleNamespace(async_add_executor_job=executor)
+    coordinator = MyAirDataUpdateCoordinator(hass, MagicMock(unique_id=serial), myair_client)
+    coordinator._sleep_history_store.async_save = AsyncMock()  # type: ignore[method-assign]
+
+    coordinator.data = await coordinator._async_update_data()
+    coordinator.data = await coordinator._async_update_data()
+
+    assert coordinator.data.sleep_records[0].total_usage_minutes == 360
+    assert coordinator.chart_sleep_records == [{"startDate": "2026-03-01", "totalUsage": 360}]
+    assert "Could not recover myAir history from Recorder: SQLAlchemyError" in caplog.text
+    executor.assert_awaited_once()
 
 
 @pytest.mark.asyncio
