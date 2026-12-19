@@ -138,6 +138,33 @@ def normalize_sleep_history(history: Sequence[Mapping[str, Any]]) -> list[dict[s
     return normalized
 
 
+def missing_usage_nights(sleep_history: Sequence[Mapping[str, Any]]) -> list[MyAirSleepRecord]:
+    """Build zero-usage Sleep Records for recent dates that have no CPAP Usage.
+
+    The usage statistics then count a missing night as zero hours, like the usage
+    averages do. Only the 30 days ending on the newest saved night are covered: after
+    a longer outage, myAir no longer returns the older nights, so their usage is unknown.
+
+    Args:
+        sleep_history (Sequence[Mapping[str, Any]]): Saved history in date order.
+
+    Returns:
+        list[MyAirSleepRecord]: One record for each date without usage.
+    """
+    if not sleep_history:
+        return []
+    recorded = {
+        record["startDate"] for record in sleep_history if record.get("totalUsage") is not None
+    }
+    newest = date.fromisoformat(sleep_history[-1]["startDate"])
+    nights = [(newest - timedelta(days=offset)).isoformat() for offset in range(30)]
+    return [
+        MyAirSleepRecord.from_api({"startDate": night, "totalUsage": 0})
+        for night in nights
+        if night not in recorded and night >= sleep_history[0]["startDate"]
+    ]
+
+
 def historical_statistic_id(
     serial_number: str,
     sensor_key: str,
@@ -324,6 +351,9 @@ async def async_get_sleep_history_from_recorder(
         for row in recorder_stats.get(statistic_id, []):
             value = row.get("mean")
             if row.get("start") is None or value is None:
+                continue
+            # Zero usage can stand for a missing night, so it is not restored.
+            if sensor_key == USAGE_KEY and value == 0:
                 continue
             start_date = _statistics_row_date(row["start"]).isoformat()
             record = records_by_date.setdefault(start_date, {"startDate": start_date})

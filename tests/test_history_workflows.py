@@ -34,6 +34,11 @@ from custom_components.resmed_myair.const import (
     REGION_NA,
 )
 from custom_components.resmed_myair.coordinator import sleep_history_store
+from custom_components.resmed_myair.models import MyAirSleepRecord
+from custom_components.resmed_myair.recorder import (
+    async_get_sleep_history_from_recorder,
+    async_import_sleep_record_statistics,
+)
 from tests.common import MockConfigEntry, async_wait_recording_done
 
 _SERIAL = "SN123"
@@ -246,6 +251,99 @@ async def test_refresh_imports_statistics_with_ahi_sensor_disabled(
         _USAGE_STAT: {"2026-03-01": 7.0, "2026-03-02": 0.0, "2026-03-03": 2.0},
         _AHI_STAT: {"2026-03-01": 1.0, "2026-03-02": 0.0, "2026-03-03": 1.2},
         _SCORE_STAT: {"2026-03-01": 90.0, "2026-03-02": 0.0, "2026-03-03": 70.0},
+    }
+
+
+# Recorder must create its database before the Home Assistant fixture starts.
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_usage_statistics_count_missing_nights_as_zero(
+    recorder_mock: Recorder, hass: HomeAssistant, records: list[dict[str, Any]]
+) -> None:
+    """Import zero usage for missing nights until myAir reports them.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder used for imports and reads.
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        records (list[dict[str, Any]]): Sleep Records returned at each refresh.
+    """
+    entry = _entry()
+    entry.add_to_hass(hass)
+    # Saved from earlier refreshes; myAir no longer returns these nights.
+    await sleep_history_store(hass, entry).async_save(
+        [
+            {"startDate": "2026-01-10", "totalUsage": 480},
+            {"startDate": "2026-03-02", "totalUsage": 300},
+        ]
+    )
+    records[:] = [
+        {"startDate": "2026-03-01", "totalUsage": 420, "ahi": 1.0},
+        {"startDate": "2026-03-03", "ahi": 2.0},
+        {"startDate": "2026-03-04", "totalUsage": 120, "ahi": 1.2},
+    ]
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    # The 30 days ending March 4 start on February 3. Older nights stay empty, March 2
+    # keeps its saved usage, and only usage is filled.
+    statistics = await _imported_statistics(hass, recorder_mock)
+    usage = statistics[_USAGE_STAT]
+    assert {night: hours for night, hours in usage.items() if hours} == {
+        "2026-03-01": 7.0,
+        "2026-03-04": 2.0,
+    }
+    assert (min(usage), len(usage)) == ("2026-02-03", 29)
+    assert "2026-03-02" not in usage
+    assert statistics[_AHI_STAT] == {"2026-03-01": 1.0, "2026-03-03": 2.0, "2026-03-04": 1.2}
+    assert await async_get_sleep_history_from_recorder(hass, _SERIAL) == [
+        {"startDate": "2026-03-01", "totalUsage": 420, "ahi": 1.0},
+        {"startDate": "2026-03-03", "ahi": 2.0},
+        {"startDate": "2026-03-04", "totalUsage": 120, "ahi": 1.2},
+    ]
+
+    records[1]["totalUsage"] = 360
+    await _force_poll(hass)
+    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT]["2026-03-03"] == 6.0
+
+
+# Recorder must create its database before the Home Assistant fixture starts.
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_missing_nights_keep_recorder_usage_while_recovery_fails(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    records: list[dict[str, Any]],
+) -> None:
+    """Fill missing nights only after usage saved in Recorder has been recovered.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder used for imports and reads.
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the recovery query.
+        records (list[dict[str, Any]]): Sleep Records returned at each refresh.
+    """
+    async_import_sleep_record_statistics(
+        hass, _SERIAL, [MyAirSleepRecord.from_api({"startDate": "2026-03-02", "totalUsage": 300})]
+    )
+    await async_wait_recording_done(hass)
+    records[:] = [
+        {"startDate": "2026-03-01", "totalUsage": 420},
+        {"startDate": "2026-03-04", "totalUsage": 120},
+    ]
+    monkeypatch.setattr(
+        coordinator_module,
+        "async_get_sleep_history_from_recorder",
+        AsyncMock(side_effect=[None, await async_get_sleep_history_from_recorder(hass, _SERIAL)]),
+    )
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    expected = {"2026-03-01": 7.0, "2026-03-02": 5.0, "2026-03-04": 2.0}
+    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == expected
+
+    records[1]["totalUsage"] = 180
+    await _force_poll(hass)
+    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == expected | {
+        "2026-03-03": 0.0,
+        "2026-03-04": 3.0,
     }
 
 

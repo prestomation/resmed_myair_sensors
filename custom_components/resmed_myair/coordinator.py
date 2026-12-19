@@ -41,6 +41,7 @@ from .models import MyAirCoordinatorData, MyAirDevice, MyAirNightlyTherapyTimeli
 from .recorder import (
     async_get_sleep_history_from_recorder,
     async_import_sleep_record_statistics,
+    missing_usage_nights,
     normalize_sleep_history,
 )
 
@@ -297,6 +298,10 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         if not serial or not eligible_records or eligible_records == self._imported_sleep_records:
             return
         self._imported_sleep_records = eligible_records
+        # Until recovery has run, a night missing here may still have usage in Recorder.
+        if self._history_recovered:
+            missing = missing_usage_nights(self._sleep_history)
+            sleep_records = (*missing, *sleep_records)
         try:
             async_import_sleep_record_statistics(self.hass, serial, sleep_records)
         except HomeAssistantError as err:
