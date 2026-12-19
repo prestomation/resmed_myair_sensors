@@ -33,7 +33,7 @@ from .const import (
     VERSION,
 )
 from .coordinator import MyAirDataUpdateCoordinator, device_mismatch_issue_id, sleep_history_store
-from .recorder import async_migrate_mask_leak_statistics_metadata
+from .recorder import async_migrate_statistics_units
 from .redaction import redact_dict
 from .services import async_setup_services
 
@@ -90,8 +90,6 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 
     await coordinator.async_config_entry_first_refresh()
 
-    async_migrate_mask_leak_statistics_metadata(hass)
-
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
     sanitized_username = _SERVICE_NAME_SANITIZER.sub("_", client_config.username.casefold()).strip(
@@ -143,6 +141,7 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
 
     if config_entry.version == 2 and config_entry.minor_version < 2:
         _async_migrate_usage_sensors(hass, config_entry)
+        await async_migrate_statistics_units(hass, config_entry)
         hass.config_entries.async_update_entry(config_entry, minor_version=2)
 
         _LOGGER.info("Migration to version 2.2 successful")

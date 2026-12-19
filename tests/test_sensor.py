@@ -105,7 +105,7 @@ async def test_nightly_indexes_are_opt_in_and_follow_the_latest_sleep_record(
     assert ahi_entry is not None and ahi_entry.device_id is not None
     ahi = hass.states.get(ahi_id)
     assert ahi is not None and ahi.state == "1.8"
-    assert ATTR_UNIT_OF_MEASUREMENT not in ahi.attributes
+    assert ahi.attributes[ATTR_UNIT_OF_MEASUREMENT] == "events/h"
 
     index_ids = []
     for field, name in (

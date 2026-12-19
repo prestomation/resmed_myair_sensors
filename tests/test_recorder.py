@@ -13,7 +13,6 @@ from homeassistant.components.recorder.statistics import async_list_statistic_id
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import VolumeFlowRateConverter
 import pytest
 
 from custom_components.resmed_myair import recorder
@@ -71,59 +70,6 @@ def test_async_custom_equivalent_units_maps_mask_leak_entities(
             PERCENTAGE: UnitOfVolumeFlowRate.LITERS_PER_MINUTE,
         },
     }
-
-
-def test_async_migrate_mask_leak_statistics_metadata_updates_recorder(
-    monkeypatch: Any,
-) -> None:
-    """Mask leak statistics metadata is relabeled to the new flow-rate unit.
-
-    Args:
-        monkeypatch (Any): Pytest patch fixture used to provide recorder and registry doubles.
-    """
-    registry = SimpleNamespace(
-        entities={
-            "sensor.cpap_mask_leak": SimpleNamespace(
-                entity_id="sensor.cpap_mask_leak",
-                platform="resmed_myair",
-                unique_id="resmed_myair_SN123_leakPercentile",
-            ),
-            "sensor.cpap_usage_minutes": SimpleNamespace(
-                entity_id="sensor.cpap_usage_minutes",
-                platform="resmed_myair",
-                unique_id="resmed_myair_SN123_totalUsage",
-            ),
-        }
-    )
-    recorder_instance = SimpleNamespace(async_update_statistics_metadata=MagicMock())
-    monkeypatch.setattr(recorder.er, "async_get", lambda hass: registry)
-    monkeypatch.setattr(recorder, "get_instance", lambda hass: recorder_instance)
-
-    recorder.async_migrate_mask_leak_statistics_metadata(
-        SimpleNamespace(data={recorder.DATA_INSTANCE: recorder_instance})
-    )
-
-    recorder_instance.async_update_statistics_metadata.assert_called_once_with(
-        "sensor.cpap_mask_leak",
-        new_unit_class=VolumeFlowRateConverter.UNIT_CLASS,
-        new_unit_of_measurement=UnitOfVolumeFlowRate.LITERS_PER_MINUTE,
-    )
-
-
-def test_async_migrate_mask_leak_statistics_metadata_skips_without_recorder(
-    monkeypatch: Any,
-) -> None:
-    """Mask leak metadata migration does not block setup when recorder is absent.
-
-    Args:
-        monkeypatch (Any): Pytest patch fixture used to provide a recorder lookup double.
-    """
-    recorder_instance = SimpleNamespace(async_update_statistics_metadata=MagicMock())
-    monkeypatch.setattr(recorder, "get_instance", lambda hass: recorder_instance)
-
-    recorder.async_migrate_mask_leak_statistics_metadata(SimpleNamespace(data={}))
-
-    recorder_instance.async_update_statistics_metadata.assert_not_called()
 
 
 def test_normalize_sleep_history_sorts_and_drops_invalid_records() -> None:

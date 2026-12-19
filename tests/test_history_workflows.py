@@ -1,9 +1,9 @@
 """Home Assistant workflow tests for saved Sleep Record history and Recorder statistics."""
 
 import asyncio
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import Recorder, get_instance
@@ -14,8 +14,11 @@ from homeassistant.components.recorder.history import (
 from homeassistant.components.recorder.models import StatisticMeanType
 from homeassistant.components.recorder.statistics import (
     async_import_statistics,
+    list_statistic_ids,
     statistics_during_period,
+    validate_statistics,
 )
+from homeassistant.components.recorder.tasks import StatisticsTask
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -23,8 +26,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
-from custom_components.resmed_myair import coordinator as coordinator_module
+from custom_components.resmed_myair import (
+    coordinator as coordinator_module,
+    recorder as recorder_module,
+)
 from custom_components.resmed_myair.client.rest_client import RESTClient
 from custom_components.resmed_myair.const import (
     CONF_PASSWORD,
@@ -708,3 +715,140 @@ async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midni
         "2026-03-02": 0.0,
         "2026-03-03": 2.0,
     }
+
+
+# Recorder must create its database before the Home Assistant fixture starts.
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_unitless_ahi_statistics_continue_with_events_per_hour(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep extending AHI long-term statistics recorded before the sensor had a unit.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder holding the unitless statistics.
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        freezer (FrozenDateTimeFactory): Clock controlling the statistics period.
+    """
+    freezer.move_to(datetime(2026, 3, 3, 18, 51, tzinfo=UTC))
+    entry = _entry()
+    entry.add_to_hass(hass)
+    entity_id = (
+        er.async_get(hass)
+        .async_get_or_create("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_ahi", config_entry=entry)
+        .entity_id
+    )
+    async_import_statistics(
+        hass,
+        {
+            "has_sum": False,
+            "mean_type": StatisticMeanType.ARITHMETIC,
+            "name": None,
+            "source": "recorder",
+            "statistic_id": entity_id,
+            "unit_class": "unitless",
+            "unit_of_measurement": None,
+        },
+        [{"start": datetime(2026, 3, 3, 17, tzinfo=UTC), "mean": 3.4, "min": 3.4, "max": 3.4}],
+    )
+    # A unitless reading from before the upgrade, in the same period as the first new one.
+    hass.states.async_set(entity_id, "1.2", {"state_class": "measurement"})
+    await hass.async_block_till_done()
+    hass.states.async_remove(entity_id)
+    await hass.async_block_till_done()
+
+    freezer.move_to(datetime(2026, 3, 3, 18, 52, tzinfo=UTC))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    state = hass.states.get(entity_id)
+    assert state is not None and state.state == "1.2"
+    assert state.attributes["unit_of_measurement"] == "events/h"
+
+    # Compile the period spanning the upgrade, then the last one of the hour.
+    for minute in (50, 55):
+        recorder_mock.queue_task(
+            StatisticsTask(datetime(2026, 3, 3, 18, minute, tzinfo=UTC), False)
+        )
+    await recorder_mock.async_block_till_done()
+
+    rows = await recorder_mock.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        datetime(2026, 3, 3, tzinfo=UTC),
+        None,
+        {entity_id},
+        "hour",
+        None,
+        {"mean"},
+    )
+    assert [row["mean"] for row in rows[entity_id]] == pytest.approx([3.4, 1.2])
+    (metadata,) = await recorder_mock.async_add_executor_job(list_statistic_ids, hass, {entity_id})
+    assert metadata["statistics_unit_of_measurement"] == "events/h"
+    issues = await recorder_mock.async_add_executor_job(validate_statistics, hass)
+    assert entity_id not in issues
+
+
+# Recorder must create its database before the Home Assistant fixture starts.
+@pytest.mark.parametrize(
+    ("stored_unit", "unit_class", "metadata_fails", "expected_unit"),
+    [
+        ("%", "unitless", False, "L/min"),
+        ("m³/h", "volume_flow_rate", False, "m³/h"),
+        ("%", "unitless", True, "%"),
+    ],
+    ids=["percent", "user_unit", "database_error"],
+)
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_upgrade_relabels_only_percent_mask_leak_statistics(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    stored_unit: str,
+    unit_class: str,
+    metadata_fails: bool,
+    expected_unit: str,
+) -> None:
+    """Relabel mask leak statistics stored as a percentage and keep any other unit.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder holding the old statistics.
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the database failure.
+        stored_unit (str): Unit of the statistics before the upgrade.
+        unit_class (str): Recorder unit class matching the stored unit.
+        metadata_fails (bool): Whether reading the stored units fails.
+        expected_unit (str): Unit of the statistics after the upgrade.
+    """
+    entry = _entry()
+    entry.add_to_hass(hass)
+    entity_id = (
+        er.async_get(hass)
+        .async_get_or_create(
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_leakPercentile", config_entry=entry
+        )
+        .entity_id
+    )
+    async_import_statistics(
+        hass,
+        {
+            "has_sum": False,
+            "mean_type": StatisticMeanType.ARITHMETIC,
+            "name": None,
+            "source": "recorder",
+            "statistic_id": entity_id,
+            "unit_class": unit_class,
+            "unit_of_measurement": stored_unit,
+        },
+        [{"start": datetime(2026, 3, 1, 12, tzinfo=UTC), "mean": 4.0, "min": 4.0, "max": 4.0}],
+    )
+    await async_wait_recording_done(hass)
+    if metadata_fails:
+        monkeypatch.setattr(
+            recorder_module, "get_metadata", MagicMock(side_effect=SQLAlchemyError("unavailable"))
+        )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await async_wait_recording_done(hass)
+
+    (metadata,) = await recorder_mock.async_add_executor_job(list_statistic_ids, hass, {entity_id})
+    assert metadata["statistics_unit_of_measurement"] == expected_unit
