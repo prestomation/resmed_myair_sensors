@@ -1,14 +1,19 @@
 """Recorder platform tests for statistics unit migrations."""
 
+import asyncio
+from dataclasses import dataclass
 from datetime import UTC, date, timedelta
 import json
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
-from homeassistant.components.recorder import Recorder
+from homeassistant.components.recorder import Recorder, get_instance
+from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.components.recorder.tasks import RecorderTask
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -227,6 +232,9 @@ async def test_async_import_historical_statistics_sorts_records_for_cumulative_s
     metadata_updates: list[dict[str, Any]] = []
 
     class DummyRecorder:
+        async def async_block_till_done(self) -> None:
+            """Return at once because this double never queues work."""
+
         async def async_add_executor_job(
             self, func: object, *args: object
         ) -> dict[str, list[dict[str, Any]]]:
@@ -430,3 +438,77 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         {"startDate": "2026-03-04", "totalUsage": 180, "ahi": 1.5},
         {"startDate": "2026-03-05", "totalUsage": 60, "ahi": 1.1},
     ]
+
+
+@dataclass(slots=True)
+class _BlockRecorderTask(RecorderTask):
+    """Recorder task that holds the Recorder thread until released."""
+
+    gate: threading.Event
+
+    def run(self, instance: Any) -> None:
+        """Block the Recorder thread until the gate opens.
+
+        Args:
+            instance (Any): Recorder instance executing the task.
+        """
+        self.gate.wait(10)
+
+
+@pytest.mark.asyncio
+async def test_async_import_sleep_record_statistics_waits_for_queued_import_baseline(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """A second import sees the sums of an import still queued on the Recorder.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder used for reads and writes.
+        hass (HomeAssistant): Home Assistant instance supplied to the importer.
+        enable_custom_integrations (None): Enables the custom integration loader.
+    """
+    serial = "SN1"
+    usage_stat = recorder.historical_statistic_id(serial, "usage", "sum")
+
+    def window(days: list[str]) -> list[MyAirSleepRecord]:
+        """Build one hour of usage for each night.
+
+        Args:
+            days (list[str]): Sleep Record dates in ISO format.
+
+        Returns:
+            list[MyAirSleepRecord]: Sleep Records in the given order.
+        """
+        return [MyAirSleepRecord.from_api({"startDate": day, "totalUsage": 60}) for day in days]
+
+    gate = threading.Event()
+    recorder_mock.queue_task(_BlockRecorderTask(gate))
+    second_import: asyncio.Task[None] | None = None
+    try:
+        await recorder.async_import_sleep_record_statistics(
+            hass, serial, window(["2026-03-01", "2026-03-02", "2026-03-03"])
+        )
+        second_import = hass.async_create_task(
+            recorder.async_import_sleep_record_statistics(
+                hass, serial, window(["2026-03-02", "2026-03-03", "2026-03-04"])
+            )
+        )
+        await asyncio.sleep(0)
+    finally:
+        gate.set()
+    assert second_import is not None
+    await second_import
+    await recorder_mock.async_block_till_done()
+
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        dt_util.parse_datetime("2026-02-01T00:00:00+00:00"),
+        None,
+        {usage_stat},
+        "day",
+        None,
+        {"sum"},
+    )
+    assert [row["sum"] for row in rows[usage_stat]] == [1.0, 2.0, 3.0, 4.0]

@@ -305,6 +305,9 @@ async def _async_build_usage_sums(
         list[StatisticData]: Updated cumulative rows in chronological order.
     """
     recorder = get_instance(hass)
+    # Reads run on the DB executor and do not wait for statistics writes still queued on
+    # the Recorder thread; wait so the baseline includes any earlier import.
+    await recorder.async_block_till_done()
     existing = await recorder.async_add_executor_job(
         statistics_during_period,
         hass,

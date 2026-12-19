@@ -62,6 +62,15 @@ def myair(monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]) -> Non
     """
 
     async def gql_query(*args: object, **kwargs: object) -> dict[str, Any]:
+        """Return the canned myAir GraphQL response for any query.
+
+        Args:
+            *args (object): Positional arguments from the client call, ignored.
+            **kwargs (object): Keyword arguments from the client call, ignored.
+
+        Returns:
+            dict[str, Any]: GraphQL payload with one device and the seeded Sleep Records.
+        """
         return {
             "data": {
                 "getPatientWrapper": {
@@ -165,10 +174,23 @@ async def test_unchanged_refresh_skips_history_save_and_statistics_import(
     original_save = Store.async_save
 
     async def counting_save(self: Store[Any], data: Any) -> None:
+        """Record the data being saved, then save it normally.
+
+        Args:
+            self (Store[Any]): Store instance being saved.
+            data (Any): Data passed to the store.
+        """
         saved.append(data)
         await original_save(self, data)
 
     async def counting_import(hass: HomeAssistant, serial: str, sleep_records: Any) -> None:
+        """Record the Sleep Records handed to the statistics import.
+
+        Args:
+            hass (HomeAssistant): Home Assistant instance, unused.
+            serial (str): CPAP Device serial number, unused.
+            sleep_records (Any): Sleep Records the coordinator tried to import.
+        """
         imported.append(sleep_records)
 
     monkeypatch.setattr(Store, "async_save", counting_save)
@@ -285,6 +307,16 @@ async def test_failed_statistics_import_is_retried_at_next_refresh(
     attempts: list[Any] = []
 
     async def failing_once(hass: HomeAssistant, serial: str, sleep_records: Any) -> None:
+        """Record the attempt and fail the first statistics import.
+
+        Args:
+            hass (HomeAssistant): Home Assistant instance, unused.
+            serial (str): CPAP Device serial number, unused.
+            sleep_records (Any): Sleep Records the coordinator tried to import.
+
+        Raises:
+            SQLAlchemyError: On the first attempt, as a locked database would.
+        """
         attempts.append(sleep_records)
         if len(attempts) == 1:
             raise SQLAlchemyError("database is locked")
