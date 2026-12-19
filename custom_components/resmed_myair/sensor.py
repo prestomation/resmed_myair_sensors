@@ -15,7 +15,6 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -26,7 +25,6 @@ from .const import (
     DOMAIN,
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     NIGHTLY_TIMELINE_KEY,
-    RETIRED_SENSOR_KEYS,
     SLEEP_RECORD_INDEX_FIELDS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
     TIME_IN_APNEA_KEY,
@@ -101,7 +99,6 @@ async def async_setup_entry(
     )
 
     coordinator: MyAirDataUpdateCoordinator = config_entry.runtime_data
-    _async_remove_retired_sensors(hass, config_entry)
 
     sensors: list[MyAirBaseSensor] = []
 
@@ -129,23 +126,6 @@ async def async_setup_entry(
     )
 
     async_add_entities(sensors, False)
-
-
-@callback
-def _async_remove_retired_sensors(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
-    """Remove the entry's registry entries for sensors that CPAP Usage replaced.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance with the entity registry.
-        config_entry (ConfigEntry): myAir entry whose sensors are being set up.
-    """
-    registry = er.async_get(hass)
-    retired_suffixes = tuple(f"_{key}" for key in RETIRED_SENSOR_KEYS)
-    for registry_entry in er.async_entries_for_config_entry(registry, config_entry.entry_id):
-        if registry_entry.domain == "sensor" and registry_entry.unique_id.endswith(
-            retired_suffixes
-        ):
-            registry.async_remove(registry_entry.entity_id)
 
 
 class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntity):
@@ -225,12 +205,11 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
             str | None: Statistic ID for this sensor's imported nightly history, or
                 ``None`` when it has none or the serial is not known yet.
         """
-        statistic_desc = HISTORICAL_STATISTICS.get(self.sensor_key)
         serial = _coordinator_data(self.coordinator).serial
-        if statistic_desc is None or not serial:
+        if self.sensor_key not in HISTORICAL_STATISTICS or not serial:
             return None
 
-        return historical_statistic_id(serial, self.sensor_key, statistic_desc.import_mode)
+        return historical_statistic_id(serial, self.sensor_key)
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:

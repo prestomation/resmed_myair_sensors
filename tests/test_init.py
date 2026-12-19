@@ -1,7 +1,5 @@
 """Package-initialization tests that protect config-entry migration behavior."""
 
-from unittest.mock import MagicMock
-
 from homeassistant.core import HomeAssistant
 import pytest
 
@@ -11,42 +9,24 @@ from custom_components.resmed_myair.coordinator import sleep_history_store
 from tests.common import MockConfigEntry
 
 
-@pytest.mark.parametrize(
-    ("version", "expected_update"),
-    [
-        (1, {"foo": "bar", CONF_REGION: REGION_NA}),
-        (2, None),
-    ],
-)
-@pytest.mark.asyncio
-async def test_async_migrate_entry_versions(
-    hass: MagicMock,
-    version: int,
-    expected_update: dict[str, object] | None,
-) -> None:
-    """Config-entry migration only updates entries that need a default region.
+@pytest.fixture
+def configure_hass() -> None:
+    """Keep the real config entries so migrations update them."""
+
+
+async def test_version_1_entry_gets_the_north_america_region(hass: HomeAssistant) -> None:
+    """Version 1 entries, which supported only North America, get that region.
 
     Args:
-        hass (MagicMock): Home Assistant instance whose entry registry is being migrated.
-        version (int): Config-entry schema version under test.
-        expected_update (dict[str, object] | None): Expected replacement data, if migration applies.
+        hass (HomeAssistant): Home Assistant instance that owns the config entry.
     """
-    entry = MockConfigEntry(
-        domain="resmed_myair", title="ResMed-CPAP", data={"foo": "bar"}, version=version
-    )
-    hass.config_entries.async_update_entry = MagicMock()
+    entry = MockConfigEntry(domain=DOMAIN, data={"foo": "bar"}, version=1)
+    entry.add_to_hass(hass)
 
-    result = await async_migrate_entry(hass, entry)
+    assert await async_migrate_entry(hass, entry) is True
 
-    assert result is True
-    if expected_update is None:
-        hass.config_entries.async_update_entry.assert_not_called()
-    else:
-        hass.config_entries.async_update_entry.assert_called_once_with(
-            entry,
-            data=expected_update,
-            version=2,
-        )
+    assert (entry.version, entry.minor_version) == (2, 2)
+    assert entry.data == {"foo": "bar", CONF_REGION: REGION_NA}
 
 
 @pytest.mark.asyncio

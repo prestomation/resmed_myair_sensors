@@ -111,6 +111,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # For future migration support
     VERSION = 2
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize per-flow client and form data state."""

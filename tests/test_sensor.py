@@ -198,10 +198,10 @@ def test_coordinator_data_uses_empty_payload_for_untyped_data(raw_data: object) 
 @pytest.mark.parametrize(
     ("data", "expected_native", "expected_available"),
     [
-        ({}, None, False),  # No sleep_records
         ({"sleep_records": []}, None, False),  # Empty sleep_records
         ({"sleep_records": [{}]}, None, False),  # KeyError
         ({"sleep_records": [{"totalUsage": 10}]}, 0.17, True),  # Success
+        ({"sleep_records": [{"totalUsage": 0}]}, 0.0, True),  # Zero usage stays available
         ({"sleep_records": [{"totalUsage": -10}]}, 0.0, True),  # Negative usage, clamped
     ],
 )

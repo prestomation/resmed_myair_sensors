@@ -19,8 +19,6 @@ OUTAGE_RETRY_MARGIN_SEC = 60
 HISTORY_STORE_VERSION = 1
 MAX_HISTORY_DAYS = 400
 MAX_DAILY_USAGE_ATTRIBUTE_DAYS = 90
-# Keys of sensors replaced by CPAP Usage; setup removes their registry entries.
-RETIRED_SENSOR_KEYS: tuple[str, ...] = ("totalUsage", "usageTime")
 USAGE_KEY = "usage"
 TIME_IN_APNEA_KEY = "totalSecondsInApnea"
 NIGHTLY_TIMELINE_KEY = "nightlyTimeline"

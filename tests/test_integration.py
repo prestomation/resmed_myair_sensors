@@ -291,38 +291,6 @@ async def test_device_sensor_multiple_updates(
 
 
 @pytest.mark.asyncio
-async def test_usage_sensor_multiple_updates(hass: MagicMock, coordinator: CoordinatorLike) -> None:
-    """CPAP Usage reports the newest Sleep Record's usage in hours after each change.
-
-    Args:
-        hass (MagicMock): Home Assistant instance attached to the sensor.
-        coordinator (CoordinatorLike): Coordinator whose usage minutes are updated.
-    """
-    sensor = MyAirUsageSensor(coordinator)
-    sensor.hass = hass
-    sensor.entity_id = "sensor.test_usage"
-    sensor.async_write_ha_state = MagicMock()
-    await sensor.async_added_to_hass()
-    assert sensor.native_value == 7.6
-    assert sensor.native_unit_of_measurement == "h"
-    assert sensor.available is True
-    # Update usage to 135 minutes
-    device_snapshot, sleep_records = _coordinator_payload(coordinator)
-    sleep_records[-1]["totalUsage"] = 135
-    coordinator.data = coordinator_data(device=device_snapshot, sleep_records=sleep_records)
-    sensor._handle_coordinator_update()
-    assert sensor.native_value == 2.25
-    assert sensor.available is True
-    # Zero usage stays available
-    device_snapshot, sleep_records = _coordinator_payload(coordinator)
-    sleep_records[-1]["totalUsage"] = 0
-    coordinator.data = coordinator_data(device=device_snapshot, sleep_records=sleep_records)
-    sensor._handle_coordinator_update()
-    assert sensor.native_value == 0.0
-    assert sensor.available is True
-
-
-@pytest.mark.asyncio
 async def test_most_recent_sleep_date_sensor_multiple_updates(
     hass: MagicMock, coordinator: CoordinatorLike
 ) -> None:
