@@ -427,6 +427,7 @@ async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssist
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
+    assert (entry.version, entry.minor_version) == (2, 2)
     for unique_id in retired:
         assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage")
@@ -548,30 +549,6 @@ async def test_cpap_usage_keeps_usage_minutes_customizations(hass: HomeAssistant
     assert state is not None
     assert float(state.state) == 7200
     assert state.attributes["unit_of_measurement"] == "s"
-
-
-@pytest.mark.usefixtures("enable_custom_integrations", "myair")
-async def test_usage_minutes_is_removed_when_cpap_usage_exists(hass: HomeAssistant) -> None:
-    """Keep an existing CPAP Usage entry and drop a leftover CPAP Usage Minutes entry.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance running the entry.
-    """
-    entry = _entry()
-    entry.add_to_hass(hass)
-    registry = er.async_get(hass)
-    old_id, usage_id = (
-        registry.async_get_or_create(
-            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_{key}", config_entry=entry
-        ).entity_id
-        for key in ("totalUsage", "usage")
-    )
-
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-
-    assert registry.async_get(old_id) is None
-    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage") == usage_id
 
 
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")

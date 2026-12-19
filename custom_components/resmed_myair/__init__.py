@@ -10,9 +10,11 @@ import re
 from typing import Any
 
 from aiohttp import DummyCookieJar
+from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant, ServiceCall, callback
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.config_validation import config_entry_only_config_schema
 from homeassistant.helpers.typing import ConfigType
@@ -27,6 +29,7 @@ from .const import (
     DOMAIN,
     PLATFORMS,
     REGION_NA,
+    USAGE_KEY,
     VERSION,
 )
 from .coordinator import MyAirDataUpdateCoordinator, device_mismatch_issue_id, sleep_history_store
@@ -126,7 +129,7 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
     Returns:
         bool: ``True`` after applying any needed migration.
     """
-    _LOGGER.debug("Migrating from version %s", config_entry.version)
+    _LOGGER.debug("Migrating from version %s.%s", config_entry.version, config_entry.minor_version)
 
     if config_entry.version == 1:
         new: MutableMapping[str, Any] = {**config_entry.data}
@@ -137,7 +140,48 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
 
         _LOGGER.info("Migration to version 2 successful")
 
+    if config_entry.version == 2 and config_entry.minor_version < 2:
+        _async_migrate_usage_sensors(hass, config_entry)
+        hass.config_entries.async_update_entry(config_entry, minor_version=2)
+
+        _LOGGER.info("Migration to version 2.2 successful")
+
     return True
+
+
+@callback
+def _async_migrate_usage_sensors(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    """Turn CPAP Usage Minutes into CPAP Usage and remove CPAP Usage Time.
+
+    Recorder moves recorded states and statistics when an entity ID changes, so
+    CPAP Usage keeps the history of CPAP Usage Minutes. An entity ID the user chose
+    is kept. A unit the user chose still applies; otherwise the sensor switches to
+    hours.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with the entity registry.
+        config_entry (ConfigEntry): myAir entry whose sensors are migrated.
+    """
+    registry = er.async_get(hass)
+    for sensor in er.async_entries_for_config_entry(registry, config_entry.entry_id):
+        if sensor.unique_id.endswith("_usageTime"):
+            registry.async_remove(sensor.entity_id)
+        elif sensor.unique_id.endswith("_totalUsage"):
+            entity_id = sensor.entity_id
+            if entity_id.endswith("cpap_usage_minutes"):
+                object_id = entity_id.removeprefix(f"{SENSOR_DOMAIN}.").removesuffix("_minutes")
+                entity_id = registry.async_get_available_entity_id(SENSOR_DOMAIN, object_id)
+            registry.async_update_entity(
+                sensor.entity_id,
+                new_entity_id=entity_id,
+                new_unique_id=sensor.unique_id.removesuffix("totalUsage") + USAGE_KEY,
+            )
+            # Without this, Home Assistant keeps showing an existing sensor in its old unit.
+            registry.async_update_entity_options(
+                entity_id,
+                f"{SENSOR_DOMAIN}.private",
+                {"suggested_unit_of_measurement": UnitOfTime.HOURS},
+            )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
