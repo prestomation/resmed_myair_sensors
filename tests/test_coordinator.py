@@ -38,7 +38,7 @@ def skip_statistics_import(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch (pytest.MonkeyPatch): Patch fixture for the import scheduler.
     """
     monkeypatch.setattr(
-        MyAirDataUpdateCoordinator, "_schedule_statistics_import", lambda self, records: None
+        MyAirDataUpdateCoordinator, "_import_statistics", lambda self, records: None
     )
 
 
@@ -120,13 +120,13 @@ async def test_recorder_recovery_error_is_retried_at_next_refresh(
     ]
     # myAir also returns March 1, and its value must win over the recovered one.
     recovered_rows = [
-        {"start": dt_util.parse_datetime(f"{day}T08:00:00+00:00"), "change": 7.0}
+        {"start": dt_util.parse_datetime(f"{day}T08:00:00+00:00"), "mean": 7.0}
         for day in ("2026-02-27", "2026-03-01")
     ]
     executor = AsyncMock(
         side_effect=[
             SQLAlchemyError("Recorder unavailable"),
-            {"resmed_myair:sn123_usage_sum": recovered_rows},
+            {"resmed_myair:sn123_usage": recovered_rows},
         ]
     )
     hass.data[DATA_INSTANCE] = SimpleNamespace(async_add_executor_job=executor)

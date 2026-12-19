@@ -1,26 +1,14 @@
 """Recorder platform tests for statistics unit migrations."""
 
-import asyncio
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, timedelta
 import json
 from pathlib import Path
-import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
-from homeassistant.components.recorder import Recorder, get_instance
-from homeassistant.components.recorder.models import (
-    StatisticData,
-    StatisticMeanType,
-    StatisticMetaData,
-)
-from homeassistant.components.recorder.statistics import (
-    async_add_external_statistics,
-    statistics_during_period,
-)
-from homeassistant.components.recorder.tasks import ImportStatisticsTask
+from homeassistant.components.recorder import Recorder
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -30,6 +18,7 @@ import pytest
 from custom_components.resmed_myair import recorder
 from custom_components.resmed_myair.const import MAX_DAILY_USAGE_ATTRIBUTE_DAYS
 from custom_components.resmed_myair.models import MyAirSleepRecord
+from tests.common import async_wait_recording_done
 
 MANIFEST_PATH = Path(__file__).parents[1] / "custom_components/resmed_myair/manifest.json"
 
@@ -204,7 +193,7 @@ async def test_async_import_historical_statistics_skips_without_recorder(
     get_instance = MagicMock()
     monkeypatch.setattr(recorder, "get_instance", get_instance)
 
-    await recorder.async_import_historical_statistics(
+    recorder.async_import_historical_statistics(
         hass,
         [MyAirSleepRecord.from_api({"startDate": "2026-03-01", "sleepScore": 90})],
         "resmed_myair:sn123_sleepscore",
@@ -233,7 +222,7 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         timezone (str): Home Assistant timezone for imported Sleep Record dates.
     """
     serial = "SN123"
-    usage_stat = "resmed_myair:sn123_usage_sum"
+    usage_stat = "resmed_myair:sn123_usage"
     ahi_stat = "resmed_myair:sn123_ahi"
     usage_description = recorder.HISTORICAL_STATISTICS["usage"]
     ahi_description = recorder.HISTORICAL_STATISTICS["ahi"]
@@ -245,14 +234,11 @@ async def test_async_import_historical_statistics_revises_existing_nights(
             records (list[dict[str, Any]]): Sleep Records from the latest poll.
         """
         sleep_records = [MyAirSleepRecord.from_api(record) for record in records]
-        await recorder.async_import_historical_statistics(
+        recorder.async_import_historical_statistics(
             hass, sleep_records, usage_stat, usage_description
         )
-        await recorder.async_import_historical_statistics(
-            hass, sleep_records, ahi_stat, ahi_description
-        )
-        await hass.async_add_executor_job(recorder_mock.block_till_done)
-        await recorder_mock.async_block_till_done()
+        recorder.async_import_historical_statistics(hass, sleep_records, ahi_stat, ahi_description)
+        await async_wait_recording_done(hass)
 
     correction = [
         {"startDate": "2026-03-02", "totalUsage": "360.0", "ahi": 2.5},
@@ -272,7 +258,6 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         await import_window(correction)
         # myAir reports March 4 late, after March 5 is already stored.
         await import_window([{"startDate": "2026-03-04", "totalUsage": 180, "ahi": 1.5}])
-        # A gap leaves no saved night in the window, so the total continues from the last one.
         await import_window([{"startDate": "2026-03-07", "totalUsage": 30, "ahi": 0.9}])
         recovered = await recorder.async_get_sleep_history_from_recorder(hass, serial)
     finally:
@@ -286,95 +271,3 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         {"startDate": "2026-03-05", "totalUsage": 60, "ahi": 1.1},
         {"startDate": "2026-03-07", "totalUsage": 30, "ahi": 0.9},
     ]
-
-
-@pytest.mark.asyncio
-async def test_async_import_sleep_record_statistics_waits_for_running_import_baseline(
-    recorder_mock: Recorder,
-    hass: HomeAssistant,
-    enable_custom_integrations: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An import sees the usage sums of an earlier import that is still running on the Recorder.
-
-    The earlier import is dequeued and held inside its run, so the Recorder queue is
-    empty while it writes. ``async_block_till_done`` returns at once in that state.
-
-    Args:
-        recorder_mock (Recorder): In-memory Recorder used for reads and writes.
-        hass (HomeAssistant): Home Assistant instance supplied to the importer.
-        enable_custom_integrations (None): Enables the custom integration loader.
-        monkeypatch (pytest.MonkeyPatch): Pytest patch fixture that holds the earlier import.
-    """
-    serial = "SN1"
-    usage_stat = recorder.historical_statistic_id(serial, "usage", "sum")
-
-    gate = threading.Event()
-    started = threading.Event()
-    run_import = ImportStatisticsTask.run
-
-    def run_first_import_held(self: ImportStatisticsTask, instance: Recorder) -> None:
-        """Hold the first import on the Recorder thread until the test releases it.
-
-        Args:
-            self (ImportStatisticsTask): Queued import being run.
-            instance (Recorder): Recorder instance executing the task.
-        """
-        if not started.is_set():
-            started.set()
-            gate.wait(10)
-        run_import(self, instance)
-
-    monkeypatch.setattr(ImportStatisticsTask, "run", run_first_import_held)
-    # The earlier import: one hour on each of March 1 to 3, not written yet.
-    async_add_external_statistics(
-        hass,
-        StatisticMetaData(
-            mean_type=StatisticMeanType.NONE,
-            has_sum=True,
-            name="CPAP Usage",
-            source="resmed_myair",
-            statistic_id=usage_stat,
-            unit_class="duration",
-            unit_of_measurement="h",
-        ),
-        [
-            StatisticData(
-                start=datetime(2026, 3, day, tzinfo=dt_util.DEFAULT_TIME_ZONE), sum=float(day)
-            )
-            for day in (1, 2, 3)
-        ],
-    )
-    try:
-        # The earlier import is now held on the Recorder thread with nothing left in the queue.
-        assert await hass.async_add_executor_job(started.wait, 10)
-        later_import = hass.async_create_task(
-            recorder.async_import_sleep_record_statistics(
-                hass,
-                serial,
-                [
-                    MyAirSleepRecord.from_api({"startDate": f"2026-03-0{day}", "totalUsage": 60})
-                    for day in (2, 3, 4)
-                ],
-            )
-        )
-        # An import that does not wait for the running write reads a stale baseline and
-        # finishes here; the fixed import is still waiting for the earlier write.
-        await asyncio.wait({later_import}, timeout=0.2)
-    finally:
-        gate.set()
-    await later_import
-    await hass.async_add_executor_job(recorder_mock.block_till_done)
-    await recorder_mock.async_block_till_done()
-
-    rows = await get_instance(hass).async_add_executor_job(
-        statistics_during_period,
-        hass,
-        dt_util.parse_datetime("2026-02-01T00:00:00+00:00"),
-        None,
-        {usage_stat},
-        "day",
-        None,
-        {"sum"},
-    )
-    assert [row["sum"] for row in rows[usage_stat]] == [1.0, 2.0, 3.0, 4.0]

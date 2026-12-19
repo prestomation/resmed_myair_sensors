@@ -284,7 +284,7 @@ async def test_missing_device_payload_keeps_sleep_sensors_on_the_configured_seri
     assert all(f"_{_ORIGINAL}_" in unique_id for unique_id in sensors)
     usage = hass.states.get(sensors[f"{DOMAIN}_{_ORIGINAL}_usage"])
     assert usage is not None
-    assert usage.attributes["historical_statistic_id"] == "resmed_myair:sn123_usage_sum"
+    assert usage.attributes["historical_statistic_id"] == "resmed_myair:sn123_usage"
     assert _mismatch_issue(hass, entry) is None
 
 

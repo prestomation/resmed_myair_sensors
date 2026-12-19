@@ -14,10 +14,14 @@ from homeassistant.helpers.device_registry import DeviceInfo
 
 try:
     from pytest_homeassistant.common import MockConfigEntry
+    from pytest_homeassistant.components.recorder.common import async_wait_recording_done
 except ModuleNotFoundError:
     from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+    )
 
-__all__ = ["UNSET", "MockConfigEntry", "entity_device_info"]
+__all__ = ["UNSET", "MockConfigEntry", "async_wait_recording_done", "entity_device_info"]
 
 # The value of a device info field that is not set. Home Assistant 2026.12 renamed
 # ``UNDEFINED`` to ``Undefined`` and deprecated the old name.

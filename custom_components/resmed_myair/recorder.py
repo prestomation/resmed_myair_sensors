@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 import logging
-from typing import Any, cast
+from typing import Any
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
@@ -14,10 +14,8 @@ from homeassistant.components.recorder.models import (
 )
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
-    get_last_statistics,
     statistics_during_period,
 )
-from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -48,7 +46,6 @@ class HistoricalStatisticDescription:
     unit_of_measurement: str | None
     value_fn: Callable[[Mapping[str, Any]], float | int | None]
     unit_class: str | None = None
-    import_mode: str = "state"
     round_digits: int | None = None
 
 
@@ -78,8 +75,8 @@ def _usage_hours(record: Mapping[str, Any]) -> float | None:
     return None if usage_minutes is None else usage_minutes_to_hours(usage_minutes)
 
 
-# Unit class and rounding for each nightly field imported as a state statistic.
-_STATE_STATISTIC_OPTIONS: Mapping[str, tuple[str | None, int | None]] = {
+# Unit class and rounding for each nightly field imported as a statistic.
+_STATISTIC_OPTIONS: Mapping[str, tuple[str | None, int | None]] = {
     "ahi": (None, 2),
     "maskPairCount": (None, None),
     "leakPercentile": (VolumeFlowRateConverter.UNIT_CLASS, 1),
@@ -93,7 +90,6 @@ HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
         unit_of_measurement="h",
         value_fn=_usage_hours,
         unit_class=DurationConverter.UNIT_CLASS,
-        import_mode="sum",
         round_digits=2,
     ),
     **{
@@ -101,11 +97,11 @@ HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
             name=name,
             unit_of_measurement=description.native_unit_of_measurement,
             value_fn=_record_number(description.key),
-            unit_class=_STATE_STATISTIC_OPTIONS[description.key][0],
-            round_digits=_STATE_STATISTIC_OPTIONS[description.key][1],
+            unit_class=_STATISTIC_OPTIONS[description.key][0],
+            round_digits=_STATISTIC_OPTIONS[description.key][1],
         )
         for name, description in SLEEP_RECORD_SENSOR_DESCRIPTIONS.items()
-        if description.key in _STATE_STATISTIC_OPTIONS
+        if description.key in _STATISTIC_OPTIONS
     },
 }
 
@@ -145,20 +141,17 @@ def normalize_sleep_history(history: Sequence[Mapping[str, Any]]) -> list[dict[s
 def historical_statistic_id(
     serial_number: str,
     sensor_key: str,
-    import_mode: str = "state",
 ) -> str:
     """Build the recorder statistic ID for a sensor historical import.
 
     Args:
         serial_number (str): Flow generator serial number used in entity unique IDs.
         sensor_key (str): Sensor key or synthetic sensor key.
-        import_mode (str): Recorder import mode; non-state imports get a suffix.
 
     Returns:
         str: Fully-qualified recorder statistic ID.
     """
-    suffix = f"{sensor_key}_{import_mode}" if import_mode != "state" else sensor_key
-    return f"{DOMAIN}:{slugify(f'{serial_number}_{suffix}')}"
+    return f"{DOMAIN}:{slugify(f'{serial_number}_{sensor_key}')}"
 
 
 def usage_minutes_to_hours(usage_minutes: int) -> float:
@@ -202,13 +195,14 @@ def build_daily_usage_hours(sleep_records: Sequence[Mapping[str, Any]]) -> list[
     return history
 
 
-async def async_import_historical_statistics(
+@callback
+def async_import_historical_statistics(
     hass: HomeAssistant,
     sleep_records: Sequence[MyAirSleepRecord],
     statistic_id: str,
     statistic_desc: HistoricalStatisticDescription,
 ) -> None:
-    """Import nightly historical data into recorder statistics.
+    """Queue nightly historical data for Recorder, replacing any value saved for a night.
 
     Args:
         hass (HomeAssistant): Home Assistant instance with recorder access.
@@ -231,39 +225,33 @@ async def async_import_historical_statistics(
     if not values:
         return
 
-    is_cumulative = statistic_desc.import_mode == "sum"
-
-    metadata = cast(
-        "StatisticMetaData",
-        {
-            "has_mean": False,
-            "has_sum": is_cumulative,
-            "mean_type": StatisticMeanType.NONE,
-            "name": statistic_desc.name,
-            "source": DOMAIN,
-            "statistic_id": statistic_id,
-            "unit_class": statistic_desc.unit_class,
-            "unit_of_measurement": statistic_desc.unit_of_measurement,
-        },
+    metadata = StatisticMetaData(
+        has_sum=False,
+        mean_type=StatisticMeanType.ARITHMETIC,
+        name=statistic_desc.name,
+        source=DOMAIN,
+        statistic_id=statistic_id,
+        unit_class=statistic_desc.unit_class,
+        unit_of_measurement=statistic_desc.unit_of_measurement,
+    )
+    async_add_external_statistics(
+        hass,
+        metadata,
+        # One row per night, so Home Assistant can average nights by week or month.
+        [
+            StatisticData(start=_local_midnight(day), mean=value, min=value, max=value)
+            for day, value in values.items()
+        ],
     )
 
-    if is_cumulative:
-        statistics = await _async_build_usage_sums(
-            hass, statistic_id, values, statistic_desc.round_digits
-        )
-    else:
-        statistics = [
-            StatisticData(start=_local_midnight(day), state=value) for day, value in values.items()
-        ]
-    async_add_external_statistics(hass, metadata, statistics)
 
-
-async def async_import_sleep_record_statistics(
+@callback
+def async_import_sleep_record_statistics(
     hass: HomeAssistant,
     serial_number: str,
     sleep_records: Sequence[MyAirSleepRecord],
 ) -> None:
-    """Import every nightly statistic for one CPAP device.
+    """Queue every nightly statistic for one CPAP device.
 
     Args:
         hass (HomeAssistant): Home Assistant instance with Recorder access.
@@ -272,71 +260,12 @@ async def async_import_sleep_record_statistics(
             refresh.
     """
     for sensor_key, statistic_desc in HISTORICAL_STATISTICS.items():
-        await async_import_historical_statistics(
+        async_import_historical_statistics(
             hass,
             sleep_records,
-            historical_statistic_id(serial_number, sensor_key, statistic_desc.import_mode),
+            historical_statistic_id(serial_number, sensor_key),
             statistic_desc,
         )
-
-
-async def _async_build_usage_sums(
-    hass: HomeAssistant, statistic_id: str, values: Mapping[date, float], digits: int | None
-) -> list[StatisticData]:
-    """Recalculate cumulative usage from the first night being imported.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance with Recorder access.
-        statistic_id (str): Usage-hours statistic to update.
-        values (Mapping[date, float]): Valid nightly usage in hours from myAir.
-        digits (int | None): Decimal places to keep in the cumulative total.
-
-    Returns:
-        list[StatisticData]: Updated cumulative rows in chronological order.
-    """
-    recorder = get_instance(hass)
-    # Reads run on the DB executor and do not wait for statistics writes still queued on
-    # the Recorder thread. async_block_till_done returns at once when the queue is empty,
-    # even if the last queued import is still writing, so queue our own sync task and wait
-    # for it to run after that import.
-    sync_future = hass.loop.create_future()
-    recorder.queue_task(SynchronizeTask(sync_future))
-    await sync_future
-    existing = await recorder.async_add_executor_job(
-        statistics_during_period,
-        hass,
-        _local_midnight(min(values)),
-        None,
-        {statistic_id},
-        "hour",
-        None,
-        {"sum", "change"},
-    )
-    changes: dict[date, float] = {}
-    running_sum: float | None = None
-    for row in existing.get(statistic_id, []):
-        total, change = row.get("sum"), row.get("change")
-        if total is None or change is None:
-            continue
-        if running_sum is None:
-            # Recorder's first change is relative to the last row before the window.
-            running_sum = total - change
-        changes[_statistics_row_date(row["start"])] = change
-
-    if running_sum is None:
-        previous = await recorder.async_add_executor_job(
-            get_last_statistics, hass, 1, statistic_id, True, {"sum"}
-        )
-        latest = previous.get(statistic_id, [])
-        running_sum = (latest[0].get("sum") or 0.0) if latest else 0.0
-
-    # Keep stored changes for dates myAir no longer returns or has no valid usage for.
-    changes.update(values)
-    statistics: list[StatisticData] = []
-    for day, change in sorted(changes.items()):
-        running_sum = _round_stat_value(running_sum + change, digits)
-        statistics.append(StatisticData(start=_local_midnight(day), sum=running_sum))
-    return statistics
 
 
 def _local_midnight(day: date) -> datetime:
@@ -370,10 +299,9 @@ async def async_get_sleep_history_from_recorder(
     if DATA_INSTANCE not in hass.data:
         return []
 
-    statistic_id = historical_statistic_id(serial_number, USAGE_KEY, "sum")
-    state_statistic_ids = {
-        _recorder_state_statistic_id(serial_number, sensor_key)
-        for sensor_key in _STATE_STATISTIC_OPTIONS
+    statistic_ids = {
+        sensor_key: historical_statistic_id(serial_number, sensor_key)
+        for sensor_key in HISTORICAL_STATISTICS
     }
     start_time = dt_util.now() - timedelta(days=MAX_HISTORY_DAYS)
     try:
@@ -382,33 +310,27 @@ async def async_get_sleep_history_from_recorder(
             hass,
             start_time,
             None,
-            {statistic_id, *state_statistic_ids},
+            set(statistic_ids.values()),
             "day",
             None,
-            {"change", "state"},
+            {"mean"},
         )
     except (HomeAssistantError, SQLAlchemyError) as err:
         _LOGGER.warning("Could not recover myAir history from Recorder: %s", type(err).__name__)
         return None
     records_by_date: dict[str, dict[str, Any]] = {}
 
-    for row in recorder_stats.get(statistic_id, []):
-        change = row.get("change")
-        if row.get("start") is None or change is None:
-            continue
-        start_date = _statistics_row_date(row["start"]).isoformat()
-        records_by_date.setdefault(start_date, {"startDate": start_date})["totalUsage"] = max(
-            round(float(change) * 60), 0
-        )
-
-    for sensor_key in _STATE_STATISTIC_OPTIONS:
-        state_statistic_id = _recorder_state_statistic_id(serial_number, sensor_key)
-        for row in recorder_stats.get(state_statistic_id, []):
-            state = row.get("state")
-            if row.get("start") is None or state is None:
+    for sensor_key, statistic_id in statistic_ids.items():
+        for row in recorder_stats.get(statistic_id, []):
+            value = row.get("mean")
+            if row.get("start") is None or value is None:
                 continue
             start_date = _statistics_row_date(row["start"]).isoformat()
-            records_by_date.setdefault(start_date, {"startDate": start_date})[sensor_key] = state
+            record = records_by_date.setdefault(start_date, {"startDate": start_date})
+            if sensor_key == USAGE_KEY:
+                record["totalUsage"] = round(value * 60)
+            else:
+                record[sensor_key] = value
 
     return normalize_sleep_history(list(records_by_date.values()))
 
@@ -507,19 +429,6 @@ def _coerce_stat_number(value: Any) -> float | int | None:
         return float(value)
     except TypeError, ValueError:
         return None
-
-
-def _recorder_state_statistic_id(serial_number: str, sensor_key: str) -> str:
-    """Build the recorder statistic ID for a nightly state metric.
-
-    Args:
-        serial_number (str): Flow generator serial number.
-        sensor_key (str): Sensor key used in the statistic ID.
-
-    Returns:
-        str: State statistic ID for the requested field.
-    """
-    return historical_statistic_id(serial_number, sensor_key)
 
 
 def _statistics_row_date(value: Any) -> date:

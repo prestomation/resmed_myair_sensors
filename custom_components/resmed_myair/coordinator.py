@@ -20,7 +20,6 @@ from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-from sqlalchemy.exc import SQLAlchemyError
 
 from .client.myair_client import (
     AuthenticationError,
@@ -127,7 +126,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         self._sleep_history_store = sleep_history_store(hass, config_entry)
         self._sleep_history: list[dict[str, Any]] = []
         self._history_recovered: bool = False
-        self._statistics_lock = Lock()
         # Sleep Records last handed to the statistics import, to skip unchanged refreshes.
         self._imported_sleep_records: list[dict[str, Any]] | None = None
         self._client_lock = Lock()
@@ -261,7 +259,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             await self._sleep_history_store.async_save(history)
             self._sleep_history = history
 
-        self._schedule_statistics_import(sleep_records)
+        self._import_statistics(sleep_records)
         data = MyAirCoordinatorData(device=device, sleep_records=sleep_records, serial=self._serial)
         latest = data.latest_sleep_record
         if latest and latest.start_date and self._timeline_sensor_enabled():
@@ -277,19 +275,19 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                     return replace(data, nightly_timeline=timeline)
         return data
 
-    def _schedule_statistics_import(self, sleep_records: tuple[MyAirSleepRecord, ...]) -> None:
-        """Import this refresh's Sleep Records into Recorder statistics in the background.
+    def _import_statistics(self, sleep_records: tuple[MyAirSleepRecord, ...]) -> None:
+        """Queue this refresh's Sleep Records for Recorder statistics.
 
         The import runs once per entry, whichever sensors are enabled, and only
         when myAir returned Sleep Records that differ from the last import. A
-        refresh that finishes after the coordinator shut down schedules nothing.
+        refresh that finishes after the coordinator shut down imports nothing.
 
         Args:
             sleep_records (tuple[MyAirSleepRecord, ...]): Sleep Records attributed
                 to the Configured CPAP Device by this refresh.
         """
         # A force poll still in flight across an unload or reload must not import
-        # for the old coordinator, which would overwrite the new coordinator's totals.
+        # for the old coordinator, which would overwrite the new coordinator's values.
         if self._shutdown_requested:
             return
         serial = self._serial
@@ -299,30 +297,11 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         if not serial or not eligible_records or eligible_records == self._imported_sleep_records:
             return
         self._imported_sleep_records = eligible_records
-        self.config_entry.async_create_background_task(
-            self.hass,
-            self._async_import_statistics(serial, sleep_records),
-            f"{DOMAIN} {self.config_entry.entry_id} statistics import",
-        )
-
-    async def _async_import_statistics(
-        self, serial: str, sleep_records: tuple[MyAirSleepRecord, ...]
-    ) -> None:
-        """Import Sleep Records one refresh at a time, retrying after a failure.
-
-        Args:
-            serial (str): Configured CPAP Device serial used in statistic IDs.
-            sleep_records (tuple[MyAirSleepRecord, ...]): Sleep Records to import.
-        """
-        # Usage sums read earlier rows, so overlapping imports could interleave them.
-        async with self._statistics_lock:
-            try:
-                await async_import_sleep_record_statistics(self.hass, serial, sleep_records)
-            except (HomeAssistantError, SQLAlchemyError) as err:
-                self._imported_sleep_records = None
-                _LOGGER.warning(
-                    "Could not import myAir history into Recorder: %s", type(err).__name__
-                )
+        try:
+            async_import_sleep_record_statistics(self.hass, serial, sleep_records)
+        except HomeAssistantError as err:
+            self._imported_sleep_records = None
+            _LOGGER.warning("Could not import myAir history into Recorder: %s", type(err).__name__)
 
     def _update_device_identity(self, device: MyAirDevice | None) -> bool:
         """Decide whether this refresh's myAir data belongs to the Configured CPAP Device.

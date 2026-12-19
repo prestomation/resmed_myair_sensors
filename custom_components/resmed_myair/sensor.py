@@ -205,12 +205,11 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
             str | None: Statistic ID for this sensor's imported nightly history, or
                 ``None`` when it has none or the serial is not known yet.
         """
-        statistic_desc = HISTORICAL_STATISTICS.get(self.sensor_key)
         serial = _coordinator_data(self.coordinator).serial
-        if statistic_desc is None or not serial:
+        if self.sensor_key not in HISTORICAL_STATISTICS or not serial:
             return None
 
-        return historical_statistic_id(serial, self.sensor_key, statistic_desc.import_mode)
+        return historical_statistic_id(serial, self.sensor_key)
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
