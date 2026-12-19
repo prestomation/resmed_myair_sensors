@@ -1,14 +1,21 @@
 """Home Assistant workflow tests for saved Sleep Record history and Recorder statistics."""
 
 import asyncio
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import Recorder, get_instance
-from homeassistant.components.recorder.history import get_last_state_changes
-from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.components.recorder.history import (
+    get_last_state_changes,
+    state_changes_during_period,
+)
+from homeassistant.components.recorder.models import StatisticMeanType
+from homeassistant.components.recorder.statistics import (
+    async_import_statistics,
+    statistics_during_period,
+)
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -406,7 +413,7 @@ async def test_usage_averages_are_unavailable_without_saved_history(
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
 async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssistant) -> None:
-    """Remove the retired usage sensors, report CPAP Usage in hours, and disable averages.
+    """Retire the old usage sensors, report CPAP Usage in hours, and disable averages.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
@@ -414,16 +421,14 @@ async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssist
     entry = _entry()
     entry.add_to_hass(hass)
     registry = er.async_get(hass)
-    retired = [
-        registry.async_get_or_create(
-            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_{key}", config_entry=entry
-        ).entity_id
-        for key in ("totalUsage", "usageTime")
-    ]
+    retired = [f"{DOMAIN}_{_SERIAL}_{key}" for key in ("totalUsage", "usageTime")]
+    for unique_id in retired:
+        registry.async_get_or_create("sensor", DOMAIN, unique_id, config_entry=entry)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert [registry.async_get(entity_id) for entity_id in retired] == [None, None]
+    for unique_id in retired:
+        assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage")
     assert entity_id is not None
     state = hass.states.get(entity_id)
@@ -438,6 +443,135 @@ async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssist
         average = registry.async_get(average_id)
         assert average is not None
         assert average.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+
+
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_cpap_usage_keeps_usage_minutes_history(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Carry CPAP Usage Minutes states and statistics over to CPAP Usage.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder holding the old sensor's history.
+        hass (HomeAssistant): Home Assistant instance running the entry.
+    """
+    entry = _entry()
+    entry.add_to_hass(hass)
+    old_entity_id = (
+        er.async_get(hass)
+        .async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{DOMAIN}_{_SERIAL}_totalUsage",
+            config_entry=entry,
+            suggested_object_id="bedroom_cpap_cpap_usage_minutes",
+            unit_of_measurement="min",
+        )
+        .entity_id
+    )
+    hass.states.async_set(
+        old_entity_id, "420", {"device_class": "duration", "unit_of_measurement": "min"}
+    )
+    await hass.async_block_till_done()
+    now = dt_util.utcnow()
+    statistic_start = now.replace(minute=0, second=0, microsecond=0) - timedelta(days=200)
+    async_import_statistics(
+        hass,
+        {
+            "has_sum": False,
+            "mean_type": StatisticMeanType.ARITHMETIC,
+            "name": None,
+            "source": "recorder",
+            "statistic_id": old_entity_id,
+            "unit_class": "duration",
+            "unit_of_measurement": "min",
+        },
+        [{"start": statistic_start, "mean": 420.0, "min": 420.0, "max": 420.0}],
+    )
+    await recorder_mock.async_block_till_done()
+    hass.states.async_remove(old_entity_id)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await recorder_mock.async_block_till_done()
+
+    entity_id = "sensor.bedroom_cpap_cpap_usage"
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert (state.state, state.attributes["unit_of_measurement"]) == ("2.0", "h")
+    history = await recorder_mock.async_add_executor_job(
+        state_changes_during_period, hass, now - timedelta(days=1), None, entity_id
+    )
+    recorded = [row.state for row in history[entity_id]]
+    assert (recorded[0], recorded[-1]) == ("420", "2.0")
+    statistics = await recorder_mock.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        statistic_start,
+        None,
+        {old_entity_id, entity_id},
+        "hour",
+        None,
+        {"mean"},
+    )
+    # Recorder converts the stored minutes to the sensor's current unit.
+    assert {key: [row["mean"] for row in rows] for key, rows in statistics.items()} == {
+        entity_id: [7.0]
+    }
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "myair")
+async def test_cpap_usage_keeps_usage_minutes_customizations(hass: HomeAssistant) -> None:
+    """Keep the entity ID and unit a user chose for CPAP Usage Minutes.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+    """
+    entry = _entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{DOMAIN}_{_SERIAL}_totalUsage",
+        config_entry=entry,
+        suggested_object_id="my_sleep",
+        unit_of_measurement="s",
+    ).entity_id
+    registry.async_update_entity_options(entity_id, "sensor", {"unit_of_measurement": "s"})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage") == entity_id
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert float(state.state) == 7200
+    assert state.attributes["unit_of_measurement"] == "s"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "myair")
+async def test_usage_minutes_is_removed_when_cpap_usage_exists(hass: HomeAssistant) -> None:
+    """Keep an existing CPAP Usage entry and drop a leftover CPAP Usage Minutes entry.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+    """
+    entry = _entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    old_id, usage_id = (
+        registry.async_get_or_create(
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_{key}", config_entry=entry
+        ).entity_id
+        for key in ("totalUsage", "usage")
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert registry.async_get(old_id) is None
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage") == usage_id
 
 
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")

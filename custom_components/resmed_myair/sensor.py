@@ -7,6 +7,7 @@ import logging
 from typing import Any, Final
 
 from homeassistant.components.sensor import (
+    DOMAIN as SENSOR_DOMAIN,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -31,6 +32,7 @@ from .const import (
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
     TIME_IN_APNEA_KEY,
     USAGE_KEY,
+    USAGE_MINUTES_KEY,
     VERSION,
 )
 from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
@@ -101,6 +103,7 @@ async def async_setup_entry(
     )
 
     coordinator: MyAirDataUpdateCoordinator = config_entry.runtime_data
+    _async_migrate_usage_minutes_sensor(hass, coordinator)
     _async_remove_retired_sensors(hass, config_entry)
 
     sensors: list[MyAirBaseSensor] = []
@@ -132,8 +135,47 @@ async def async_setup_entry(
 
 
 @callback
+def _async_migrate_usage_minutes_sensor(
+    hass: HomeAssistant, coordinator: MyAirDataUpdateCoordinator
+) -> None:
+    """Turn the CPAP Usage Minutes registry entry into CPAP Usage, keeping its history.
+
+    Recorder moves recorded states and statistics when an entity ID changes. An
+    entity ID the user chose is kept. A unit the user chose still applies;
+    otherwise the sensor switches to hours.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with the entity registry.
+        coordinator (MyAirDataUpdateCoordinator): Coordinator of the entry being set up.
+    """
+    registry = er.async_get(hass)
+    entry_id = coordinator.config_entry.entry_id
+    serial = _coordinator_data(coordinator).serial
+    usage_unique_id = sensor_unique_id(entry_id, serial, USAGE_KEY)
+    entity_id = registry.async_get_entity_id(
+        SENSOR_DOMAIN, DOMAIN, sensor_unique_id(entry_id, serial, USAGE_MINUTES_KEY)
+    )
+    if entity_id is None or registry.async_get_entity_id(SENSOR_DOMAIN, DOMAIN, usage_unique_id):
+        return
+
+    new_entity_id = entity_id
+    if entity_id.endswith("cpap_usage_minutes"):
+        object_id = entity_id.removeprefix(f"{SENSOR_DOMAIN}.").removesuffix("_minutes")
+        new_entity_id = registry.async_get_available_entity_id(SENSOR_DOMAIN, object_id)
+    registry.async_update_entity(
+        entity_id, new_entity_id=new_entity_id, new_unique_id=usage_unique_id
+    )
+    # Without this, Home Assistant keeps showing an existing sensor in its old unit.
+    registry.async_update_entity_options(
+        new_entity_id,
+        f"{SENSOR_DOMAIN}.private",
+        {"suggested_unit_of_measurement": UnitOfTime.HOURS},
+    )
+
+
+@callback
 def _async_remove_retired_sensors(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
-    """Remove the entry's registry entries for sensors that CPAP Usage replaced.
+    """Remove registry entries left for the sensors that CPAP Usage replaced.
 
     Args:
         hass (HomeAssistant): Home Assistant instance with the entity registry.
