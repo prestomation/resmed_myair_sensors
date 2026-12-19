@@ -249,9 +249,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             )
 
         history = self._sleep_history
-        if not self._history_recovered:
+        if self._serial and not self._history_recovered:
             recovered = await async_get_sleep_history_from_recorder(self.hass, self._serial)
-            # None means recovery could not run yet; try again at the next refresh.
+            # None means the Recorder query failed; try again at the next refresh.
             if recovered is not None:
                 self._history_recovered = True
                 # Recorder fills gaps without overwriting newer values already saved from myAir.

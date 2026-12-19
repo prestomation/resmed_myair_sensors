@@ -1,5 +1,6 @@
 """Home Assistant workflow tests for saved Sleep Record history and Recorder statistics."""
 
+import asyncio
 from datetime import date, datetime, time
 from typing import Any
 from unittest.mock import AsyncMock
@@ -291,6 +292,47 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
     # February 25 to March 3: 12 hours over 7 days. The 30 days from February 2
     # add February 20 only: 20 hours over 30 days. Missing nights count as zero.
     assert averages == {7: ("1.71", "mdi:calendar-week"), 30: ("0.67", "mdi:calendar-month")}
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "myair")
+async def test_changed_refresh_waits_for_running_statistics_import(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """Start a changed refresh's import only after the running import finishes.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the statistics import.
+        records (list[dict[str, Any]]): Sleep Records returned at each refresh.
+    """
+    events: list[tuple[str, int]] = []
+    release = asyncio.Event()
+
+    async def held_import(hass: HomeAssistant, serial: str, sleep_records: Any) -> None:
+        """Record when an import starts and finishes, holding it until released.
+
+        Args:
+            hass (HomeAssistant): Home Assistant instance, unused.
+            serial (str): CPAP Device serial number, unused.
+            sleep_records (Any): Sleep Records the coordinator tried to import.
+        """
+        usage = sleep_records[-1].total_usage_minutes
+        events.append(("start", usage))
+        await release.wait()
+        events.append(("finish", usage))
+
+    monkeypatch.setattr(coordinator_module, "async_import_sleep_record_statistics", held_import)
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    records[2]["totalUsage"] = 150
+    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    await hass.async_block_till_done()
+    assert events == [("start", 120)]
+
+    release.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert events == [("start", 120), ("finish", 120), ("start", 150), ("finish", 150)]
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")

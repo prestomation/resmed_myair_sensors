@@ -359,23 +359,20 @@ def _local_midnight(day: date) -> datetime:
 
 async def async_get_sleep_history_from_recorder(
     hass: HomeAssistant,
-    serial_number: str | None,
+    serial_number: str,
 ) -> list[dict[str, Any]] | None:
     """Load sleep history recoverable from recorder statistics.
 
     Args:
         hass (HomeAssistant): Home Assistant instance with recorder access.
-        serial_number (str | None): Flow generator serial number used in statistic
-            IDs.
+        serial_number (str): Flow generator serial number used in statistic IDs.
 
     Returns:
         list[dict[str, Any]] | None: Chronological sleep-history records
             reconstructed from recorder statistics; empty when Recorder is not
-            loaded. ``None`` when recovery could not run because the serial is not
-            known yet or the Recorder query failed, so the caller can try again.
+            loaded. ``None`` when the Recorder query failed, so the caller can try
+            again.
     """
-    if not serial_number:
-        return None
     if DATA_INSTANCE not in hass.data:
         return []
 

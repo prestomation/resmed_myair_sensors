@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, datetime, timedelta
 import json
 from pathlib import Path
 import threading
@@ -12,7 +12,15 @@ from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import Recorder, get_instance
-from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    statistics_during_period,
+)
 from homeassistant.components.recorder.tasks import RecorderTask
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
@@ -461,7 +469,7 @@ async def test_async_import_sleep_record_statistics_waits_for_queued_import_base
     hass: HomeAssistant,
     enable_custom_integrations: None,
 ) -> None:
-    """A second import sees the sums of an import still queued on the Recorder.
+    """An import sees the usage sums of an earlier import still queued on the Recorder.
 
     Args:
         recorder_mock (Recorder): In-memory Recorder used for reads and writes.
@@ -471,34 +479,43 @@ async def test_async_import_sleep_record_statistics_waits_for_queued_import_base
     serial = "SN1"
     usage_stat = recorder.historical_statistic_id(serial, "usage", "sum")
 
-    def window(days: list[str]) -> list[MyAirSleepRecord]:
-        """Build one hour of usage for each night.
-
-        Args:
-            days (list[str]): Sleep Record dates in ISO format.
-
-        Returns:
-            list[MyAirSleepRecord]: Sleep Records in the given order.
-        """
-        return [MyAirSleepRecord.from_api({"startDate": day, "totalUsage": 60}) for day in days]
-
     gate = threading.Event()
     recorder_mock.queue_task(_BlockRecorderTask(gate))
-    second_import: asyncio.Task[None] | None = None
-    try:
-        await recorder.async_import_sleep_record_statistics(
-            hass, serial, window(["2026-03-01", "2026-03-02", "2026-03-03"])
-        )
-        second_import = hass.async_create_task(
-            recorder.async_import_sleep_record_statistics(
-                hass, serial, window(["2026-03-02", "2026-03-03", "2026-03-04"])
+    # The earlier import: one hour on each of March 1 to 3, not written yet.
+    async_add_external_statistics(
+        hass,
+        StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name="CPAP Usage",
+            source="resmed_myair",
+            statistic_id=usage_stat,
+            unit_class="duration",
+            unit_of_measurement="h",
+        ),
+        [
+            StatisticData(
+                start=datetime(2026, 3, day, tzinfo=dt_util.DEFAULT_TIME_ZONE), sum=float(day)
             )
+            for day in (1, 2, 3)
+        ],
+    )
+    later_import = hass.async_create_task(
+        recorder.async_import_sleep_record_statistics(
+            hass,
+            serial,
+            [
+                MyAirSleepRecord.from_api({"startDate": f"2026-03-0{day}", "totalUsage": 60})
+                for day in (2, 3, 4)
+            ],
         )
-        await asyncio.sleep(0)
+    )
+    try:
+        # An import that does not wait for the queue reads its baseline and finishes here.
+        await asyncio.wait({later_import}, timeout=0.2)
     finally:
         gate.set()
-    assert second_import is not None
-    await second_import
+    await later_import
     await recorder_mock.async_block_till_done()
 
     rows = await get_instance(hass).async_add_executor_job(
