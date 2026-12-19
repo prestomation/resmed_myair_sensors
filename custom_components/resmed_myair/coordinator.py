@@ -281,17 +281,24 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         """Import this refresh's Sleep Records into Recorder statistics in the background.
 
         The import runs once per entry, whichever sensors are enabled, and only
-        when myAir returned Sleep Records that differ from the last import.
+        when myAir returned Sleep Records that differ from the last import. A
+        refresh that finishes after the coordinator shut down schedules nothing.
 
         Args:
             sleep_records (tuple[MyAirSleepRecord, ...]): Sleep Records attributed
                 to the Configured CPAP Device by this refresh.
         """
-        serial = self._serial
-        raw_records = [record.raw for record in sleep_records]
-        if not serial or not raw_records or raw_records == self._imported_sleep_records:
+        # A force poll still in flight across an unload or reload must not import
+        # for the old coordinator, which would overwrite the new coordinator's totals.
+        if self._shutdown_requested:
             return
-        self._imported_sleep_records = raw_records
+        serial = self._serial
+        # Compare the records the importer keeps; future-dated rows are dropped
+        # and must not mark a payload as imported.
+        eligible_records = normalize_sleep_history([record.raw for record in sleep_records])
+        if not serial or not eligible_records or eligible_records == self._imported_sleep_records:
+            return
+        self._imported_sleep_records = eligible_records
         self.config_entry.async_create_background_task(
             self.hass,
             self._async_import_statistics(serial, sleep_records),

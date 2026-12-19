@@ -5,6 +5,7 @@ from datetime import date, datetime, time
 from typing import Any
 from unittest.mock import AsyncMock
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import Recorder, get_instance
 from homeassistant.components.recorder.history import get_last_state_changes
 from homeassistant.components.recorder.statistics import statistics_during_period
@@ -472,3 +473,111 @@ async def test_recorder_omits_daily_usage_rows_from_cpap_usage_history(
     assert "daily_usage_hours_retained_days" not in recorded
     assert recorded["daily_usage_hours_available_days"] == 3
     assert recorded["historical_statistic_id"] == _USAGE_STAT
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "myair")
+async def test_force_poll_finishing_after_reload_does_not_import(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """Skip the statistics import for a force poll that finishes after its entry reloads.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the import and myAir client.
+        records (list[dict[str, Any]]): Sleep Records returned at each refresh.
+    """
+    imported: list[float | None] = []
+
+    async def counting_import(hass: HomeAssistant, serial: str, sleep_records: Any) -> None:
+        """Record the latest night's usage handed to the statistics import.
+
+        Args:
+            hass (HomeAssistant): Home Assistant instance, unused.
+            serial (str): CPAP Device serial number, unused.
+            sleep_records (Any): Sleep Records the coordinator tried to import.
+        """
+        imported.append(sleep_records[-1].total_usage_minutes)
+
+    monkeypatch.setattr(coordinator_module, "async_import_sleep_record_statistics", counting_import)
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert imported == [120]
+
+    old_client = entry.runtime_data.myair_client
+    original_get_sleep_records = RESTClient.get_sleep_records
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_get_sleep_records(self: RESTClient, *args: Any, **kwargs: Any) -> Any:
+        """Hold the old client's myAir response until the test releases it.
+
+        Args:
+            self (RESTClient): Client serving the request.
+            *args (Any): Positional arguments for the client method.
+            **kwargs (Any): Keyword arguments for the client method.
+
+        Returns:
+            Any: Sleep Records read by the client before the hold.
+        """
+        data = await original_get_sleep_records(self, *args, **kwargs)
+        if self is old_client:
+            held.set()
+            await release.wait()
+        return data
+
+    monkeypatch.setattr(RESTClient, "get_sleep_records", held_get_sleep_records)
+    records[2]["totalUsage"] = 150
+    poll = asyncio.create_task(
+        hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    )
+    await asyncio.wait_for(held.wait(), 5)
+
+    records[2]["totalUsage"] = 180
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert imported == [120, 180]
+
+    release.set()
+    await asyncio.wait_for(poll, 5)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert imported == [120, 180]
+
+
+# Recorder must create its database before the Home Assistant fixture starts.
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midnight(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Import a night dated tomorrow once it is today, even when myAir sends the same payload.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder holding the imported statistics.
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        freezer (FrozenDateTimeFactory): Clock controlling the local date.
+    """
+    freezer.move_to(datetime.combine(date(2026, 3, 2), time(12), tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == {
+        "2026-03-01": 7.0,
+        "2026-03-02": 7.0,
+    }
+
+    await _force_poll(hass)
+    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == {
+        "2026-03-01": 7.0,
+        "2026-03-02": 7.0,
+    }
+
+    freezer.move_to(
+        datetime.combine(date(2026, 3, 3), time(0, 30), tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    )
+    await _force_poll(hass)
+    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == {
+        "2026-03-01": 7.0,
+        "2026-03-02": 7.0,
+        "2026-03-03": 9.0,
+    }
