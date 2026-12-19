@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import Recorder
+from homeassistant.components.recorder.statistics import async_list_statistic_ids
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -216,6 +217,8 @@ async def test_async_import_historical_statistics_revises_existing_nights(
 ) -> None:
     """Keep usage and AHI correct for unsorted, revised, omitted, and late nights.
 
+    A usage import whose only usage is invalid creates no statistic.
+
     Args:
         recorder_mock (Recorder): In-memory Recorder used for reads and writes.
         hass (HomeAssistant): Home Assistant instance supplied to the importer.
@@ -259,6 +262,15 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         # myAir reports March 4 late, after March 5 is already stored.
         await import_window([{"startDate": "2026-03-04", "totalUsage": 180, "ahi": 1.5}])
         await import_window([{"startDate": "2026-03-07", "totalUsage": 30, "ahi": 0.9}])
+        # A window with only invalid usage must not create an empty statistic.
+        recorder.async_import_historical_statistics(
+            hass,
+            [MyAirSleepRecord.from_api({"startDate": "2026-03-08", "totalUsage": "abc"})],
+            "resmed_myair:sn123_invalid_usage",
+            usage_description,
+        )
+        await async_wait_recording_done(hass)
+        assert await async_list_statistic_ids(hass, {"resmed_myair:sn123_invalid_usage"}) == []
         recovered = await recorder.async_get_sleep_history_from_recorder(hass, serial)
     finally:
         dt_util.set_default_time_zone(UTC)

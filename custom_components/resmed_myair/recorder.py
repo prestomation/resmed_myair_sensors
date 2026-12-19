@@ -138,30 +138,35 @@ def normalize_sleep_history(history: Sequence[Mapping[str, Any]]) -> list[dict[s
     return normalized
 
 
-def missing_usage_nights(sleep_history: Sequence[Mapping[str, Any]]) -> list[MyAirSleepRecord]:
-    """Build zero-usage Sleep Records for recent dates that have no CPAP Usage.
+def usage_window_records(sleep_history: Sequence[Mapping[str, Any]]) -> list[MyAirSleepRecord]:
+    """Build a usage record for each night in the recent usage window.
 
-    The usage statistics then count a missing night as zero hours, like the usage
-    averages do. Only the 30 days ending on the newest saved night are covered: after
-    a longer outage, myAir no longer returns the older nights, so their usage is unknown.
+    Each night gets its saved usage, or zero when none was saved, so the statistics
+    match the usage averages, which count a missing night as zero. Only the 30 days
+    ending on the newest saved night are covered, and never before the oldest saved
+    night: after a longer outage, myAir no longer returns the older nights, so their
+    usage is unknown.
 
     Args:
         sleep_history (Sequence[Mapping[str, Any]]): Saved history in date order.
 
     Returns:
-        list[MyAirSleepRecord]: One record for each date without usage.
+        list[MyAirSleepRecord]: One ``startDate`` and ``totalUsage`` record per night
+            in the window.
     """
     if not sleep_history:
         return []
-    recorded = {
-        record["startDate"] for record in sleep_history if record.get("totalUsage") is not None
+    usage_by_night = {
+        record["startDate"]: record["totalUsage"]
+        for record in sleep_history
+        if record.get("totalUsage") is not None
     }
     newest = date.fromisoformat(sleep_history[-1]["startDate"])
     nights = [(newest - timedelta(days=offset)).isoformat() for offset in range(30)]
     return [
-        MyAirSleepRecord.from_api({"startDate": night, "totalUsage": 0})
+        MyAirSleepRecord.from_api({"startDate": night, "totalUsage": usage_by_night.get(night, 0)})
         for night in nights
-        if night not in recorded and night >= sleep_history[0]["startDate"]
+        if night >= sleep_history[0]["startDate"]
     ]
 
 

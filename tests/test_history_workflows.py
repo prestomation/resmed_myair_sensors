@@ -259,7 +259,7 @@ async def test_refresh_imports_statistics_with_ahi_sensor_disabled(
 async def test_usage_statistics_count_missing_nights_as_zero(
     recorder_mock: Recorder, hass: HomeAssistant, records: list[dict[str, Any]]
 ) -> None:
-    """Import zero usage for missing nights until myAir reports them.
+    """Import each night's saved usage, or zero without it, across the 30-day window.
 
     Args:
         recorder_mock (Recorder): In-memory Recorder used for imports and reads.
@@ -282,19 +282,20 @@ async def test_usage_statistics_count_missing_nights_as_zero(
     ]
     assert await hass.config_entries.async_setup(entry.entry_id)
 
-    # The 30 days ending March 4 start on February 3. Older nights stay empty, March 2
-    # keeps its saved usage, and only usage is filled.
+    # The 30 days ending March 4 start on February 3. Older nights stay empty. March 2 is
+    # not in myAir's records, but its saved usage is imported. Only usage is filled.
     statistics = await _imported_statistics(hass, recorder_mock)
     usage = statistics[_USAGE_STAT]
     assert {night: hours for night, hours in usage.items() if hours} == {
         "2026-03-01": 7.0,
+        "2026-03-02": 5.0,
         "2026-03-04": 2.0,
     }
-    assert (min(usage), len(usage)) == ("2026-02-03", 29)
-    assert "2026-03-02" not in usage
+    assert (min(usage), len(usage)) == ("2026-02-03", 30)
     assert statistics[_AHI_STAT] == {"2026-03-01": 1.0, "2026-03-03": 2.0, "2026-03-04": 1.2}
     assert await async_get_sleep_history_from_recorder(hass, _SERIAL) == [
         {"startDate": "2026-03-01", "totalUsage": 420, "ahi": 1.0},
+        {"startDate": "2026-03-02", "totalUsage": 300},
         {"startDate": "2026-03-03", "ahi": 2.0},
         {"startDate": "2026-03-04", "totalUsage": 120, "ahi": 1.2},
     ]
@@ -339,11 +340,11 @@ async def test_missing_nights_keep_recorder_usage_while_recovery_fails(
     expected = {"2026-03-01": 7.0, "2026-03-02": 5.0, "2026-03-04": 2.0}
     assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == expected
 
-    records[1]["totalUsage"] = 180
+    # Unchanged records: the first poll's import is already recorded, so recovery must
+    # still trigger a new import that fills the window.
     await _force_poll(hass)
     assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == expected | {
         "2026-03-03": 0.0,
-        "2026-03-04": 3.0,
     }
 
 
@@ -475,7 +476,7 @@ async def test_cpap_usage_keeps_usage_minutes_history(
         DOMAIN,
         f"{DOMAIN}_{_SERIAL}_totalUsage",
         config_entry=entry,
-        suggested_object_id="bedroom_cpap_cpap_usage_minutes_2",
+        suggested_object_id="bedroom_cpap_usage_minutes_backup_cpap_usage_minutes_2",
         unit_of_measurement="min",
     ).entity_id
     usage_time_entity_id = registry.async_get_or_create(
@@ -517,7 +518,7 @@ async def test_cpap_usage_keeps_usage_minutes_history(
         average = registry.async_get(average_id)
         assert average is not None
         assert average.disabled_by == er.RegistryEntryDisabler.INTEGRATION
-    entity_id = "sensor.bedroom_cpap_cpap_usage_2"
+    entity_id = "sensor.bedroom_cpap_usage_minutes_backup_cpap_usage_2"
     state = hass.states.get(entity_id)
     assert state is not None
     assert (state.state, state.attributes["unit_of_measurement"]) == ("2.0", "h")
@@ -557,7 +558,7 @@ async def test_cpap_usage_keeps_usage_minutes_customizations(hass: HomeAssistant
         DOMAIN,
         f"{DOMAIN}_{_SERIAL}_totalUsage",
         config_entry=entry,
-        suggested_object_id="my_sleep",
+        suggested_object_id="cpap_usage_minutes2",
         unit_of_measurement="s",
     ).entity_id
     registry.async_update_entity_options(entity_id, "sensor", {"unit_of_measurement": "s"})

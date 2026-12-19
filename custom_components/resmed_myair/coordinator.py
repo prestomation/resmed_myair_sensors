@@ -41,8 +41,8 @@ from .models import MyAirCoordinatorData, MyAirDevice, MyAirNightlyTherapyTimeli
 from .recorder import (
     async_get_sleep_history_from_recorder,
     async_import_sleep_record_statistics,
-    missing_usage_nights,
     normalize_sleep_history,
+    usage_window_records,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -255,6 +255,8 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                 self._history_recovered = True
                 # Recorder fills gaps without overwriting newer values already saved from myAir.
                 history = _merge_sleep_history(recovered, history)
+                # Records imported before recovery skipped the window, so import them again.
+                self._imported_sleep_records = None
         history = _merge_sleep_history(history, [record.raw for record in sleep_records])
         if history != self._sleep_history:
             await self._sleep_history_store.async_save(history)
@@ -300,8 +302,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         self._imported_sleep_records = eligible_records
         # Until recovery has run, a night missing here may still have usage in Recorder.
         if self._history_recovered:
-            missing = missing_usage_nights(self._sleep_history)
-            sleep_records = (*missing, *sleep_records)
+            # Ahead of the myAir records, so their usage wins for any night that reports it.
+            window = usage_window_records(self._sleep_history)
+            sleep_records = (*window, *sleep_records)
         try:
             async_import_sleep_record_statistics(self.hass, serial, sleep_records)
         except HomeAssistantError as err:

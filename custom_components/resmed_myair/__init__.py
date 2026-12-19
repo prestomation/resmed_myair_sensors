@@ -39,6 +39,7 @@ from .services import async_setup_services
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 _SERVICE_NAME_SANITIZER = re.compile(r"[^a-z0-9_]+")
+_USAGE_MINUTES_OBJECT_ID_ENDING = re.compile(r"cpap_usage_minutes(_\d+)?$")
 CONFIG_SCHEMA = config_entry_only_config_schema(DOMAIN)
 
 
@@ -155,9 +156,9 @@ def _async_migrate_usage_sensors(hass: HomeAssistant, config_entry: ConfigEntry)
 
     Recorder moves recorded states and statistics when an entity ID changes, so
     CPAP Usage keeps the history of CPAP Usage Minutes. An entity ID ending in
-    cpap_usage_minutes, with or without a number, is renamed and any other ID is
-    kept. A unit the user chose still applies; otherwise the sensor switches to
-    hours.
+    cpap_usage_minutes, optionally followed by _<number>, is renamed and keeps that
+    number; any other ID is kept. A unit the user chose still applies; otherwise the
+    sensor switches to hours.
 
     Args:
         hass (HomeAssistant): Home Assistant instance with the entity registry.
@@ -169,10 +170,9 @@ def _async_migrate_usage_sensors(hass: HomeAssistant, config_entry: ConfigEntry)
             registry.async_remove(sensor.entity_id)
         elif sensor.unique_id.endswith("_totalUsage"):
             entity_id = sensor.entity_id
-            if entity_id.rstrip("_0123456789").endswith("cpap_usage_minutes"):
-                object_id = entity_id.removeprefix(f"{SENSOR_DOMAIN}.").replace(
-                    "cpap_usage_minutes", "cpap_usage"
-                )
+            object_id = entity_id.removeprefix(f"{SENSOR_DOMAIN}.")
+            if match := _USAGE_MINUTES_OBJECT_ID_ENDING.search(object_id):
+                object_id = f"{object_id[: match.start()]}cpap_usage{match.group(1) or ''}"
                 entity_id = registry.async_get_available_entity_id(SENSOR_DOMAIN, object_id)
             registry.async_update_entity(
                 sensor.entity_id,
