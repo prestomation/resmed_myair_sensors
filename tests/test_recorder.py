@@ -1,7 +1,6 @@
 """Recorder platform tests for statistics unit migrations."""
 
 import asyncio
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 import json
 from pathlib import Path
@@ -21,7 +20,7 @@ from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     statistics_during_period,
 )
-from homeassistant.components.recorder.tasks import RecorderTask
+from homeassistant.components.recorder.tasks import ImportStatisticsTask
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -252,6 +251,7 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         await recorder.async_import_historical_statistics(
             hass, sleep_records, ahi_stat, ahi_description
         )
+        await hass.async_add_executor_job(recorder_mock.block_till_done)
         await recorder_mock.async_block_till_done()
 
     correction = [
@@ -288,39 +288,44 @@ async def test_async_import_historical_statistics_revises_existing_nights(
     ]
 
 
-@dataclass(slots=True)
-class _BlockRecorderTask(RecorderTask):
-    """Recorder task that holds the Recorder thread until released."""
-
-    gate: threading.Event
-
-    def run(self, instance: Any) -> None:
-        """Block the Recorder thread until the gate opens.
-
-        Args:
-            instance (Any): Recorder instance executing the task.
-        """
-        self.gate.wait(10)
-
-
 @pytest.mark.asyncio
-async def test_async_import_sleep_record_statistics_waits_for_queued_import_baseline(
+async def test_async_import_sleep_record_statistics_waits_for_running_import_baseline(
     recorder_mock: Recorder,
     hass: HomeAssistant,
     enable_custom_integrations: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An import sees the usage sums of an earlier import still queued on the Recorder.
+    """An import sees the usage sums of an earlier import that is still running on the Recorder.
+
+    The earlier import is dequeued and held inside its run, so the Recorder queue is
+    empty while it writes. ``async_block_till_done`` returns at once in that state.
 
     Args:
         recorder_mock (Recorder): In-memory Recorder used for reads and writes.
         hass (HomeAssistant): Home Assistant instance supplied to the importer.
         enable_custom_integrations (None): Enables the custom integration loader.
+        monkeypatch (pytest.MonkeyPatch): Pytest patch fixture that holds the earlier import.
     """
     serial = "SN1"
     usage_stat = recorder.historical_statistic_id(serial, "usage", "sum")
 
     gate = threading.Event()
-    recorder_mock.queue_task(_BlockRecorderTask(gate))
+    started = threading.Event()
+    run_import = ImportStatisticsTask.run
+
+    def run_first_import_held(self: ImportStatisticsTask, instance: Recorder) -> None:
+        """Hold the first import on the Recorder thread until the test releases it.
+
+        Args:
+            self (ImportStatisticsTask): Queued import being run.
+            instance (Recorder): Recorder instance executing the task.
+        """
+        if not started.is_set():
+            started.set()
+            gate.wait(10)
+        run_import(self, instance)
+
+    monkeypatch.setattr(ImportStatisticsTask, "run", run_first_import_held)
     # The earlier import: one hour on each of March 1 to 3, not written yet.
     async_add_external_statistics(
         hass,
@@ -340,22 +345,26 @@ async def test_async_import_sleep_record_statistics_waits_for_queued_import_base
             for day in (1, 2, 3)
         ],
     )
-    later_import = hass.async_create_task(
-        recorder.async_import_sleep_record_statistics(
-            hass,
-            serial,
-            [
-                MyAirSleepRecord.from_api({"startDate": f"2026-03-0{day}", "totalUsage": 60})
-                for day in (2, 3, 4)
-            ],
-        )
-    )
     try:
-        # An import that does not wait for the queue reads its baseline and finishes here.
+        # The earlier import is now held on the Recorder thread with nothing left in the queue.
+        assert await hass.async_add_executor_job(started.wait, 10)
+        later_import = hass.async_create_task(
+            recorder.async_import_sleep_record_statistics(
+                hass,
+                serial,
+                [
+                    MyAirSleepRecord.from_api({"startDate": f"2026-03-0{day}", "totalUsage": 60})
+                    for day in (2, 3, 4)
+                ],
+            )
+        )
+        # An import that does not wait for the running write reads a stale baseline and
+        # finishes here; the fixed import is still waiting for the earlier write.
         await asyncio.wait({later_import}, timeout=0.2)
     finally:
         gate.set()
     await later_import
+    await hass.async_add_executor_job(recorder_mock.block_till_done)
     await recorder_mock.async_block_till_done()
 
     rows = await get_instance(hass).async_add_executor_job(

@@ -17,6 +17,7 @@ from homeassistant.components.recorder.statistics import (
     get_last_statistics,
     statistics_during_period,
 )
+from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -295,8 +296,12 @@ async def _async_build_usage_sums(
     """
     recorder = get_instance(hass)
     # Reads run on the DB executor and do not wait for statistics writes still queued on
-    # the Recorder thread; wait so the baseline includes any earlier import.
-    await recorder.async_block_till_done()
+    # the Recorder thread. async_block_till_done returns at once when the queue is empty,
+    # even if the last queued import is still writing, so queue our own sync task and wait
+    # for it to run after that import.
+    sync_future = hass.loop.create_future()
+    recorder.queue_task(SynchronizeTask(sync_future))
+    await sync_future
     existing = await recorder.async_add_executor_job(
         statistics_during_period,
         hass,

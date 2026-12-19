@@ -145,6 +145,7 @@ async def _imported_statistics(
             ``sum`` (usage) or ``state`` (other metrics) keyed by local date.
     """
     await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_add_executor_job(recorder.block_till_done)
     await recorder.async_block_till_done()
     rows = await get_instance(hass).async_add_executor_job(
         statistics_during_period,
@@ -443,11 +444,13 @@ async def test_cpap_usage_keeps_usage_minutes_history(
         },
         [{"start": statistic_start, "mean": 420.0, "min": 420.0, "max": 420.0}],
     )
+    await hass.async_add_executor_job(recorder_mock.block_till_done)
     await recorder_mock.async_block_till_done()
     hass.states.async_remove(old_entity_id)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_add_executor_job(recorder_mock.block_till_done)
     await recorder_mock.async_block_till_done()
 
     assert (entry.version, entry.minor_version) == (2, 2)
@@ -529,6 +532,7 @@ async def test_recorder_omits_daily_usage_rows_from_cpap_usage_history(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_add_executor_job(recorder_mock.block_till_done)
     await recorder_mock.async_block_till_done()
 
     entity_id = er.async_get(hass).async_get_entity_id(
