@@ -44,7 +44,7 @@ When myAir revises a recent Sleep Record, the integration updates that night's s
     * Usage from the latest Sleep Record, in hours by default. As a duration sensor, it can be shown in another time unit from its entity settings.
 1. CPAP Usage 7 Day Average
 1. CPAP Usage 30 Day Average
-    * Each average covers the 7 or 30 calendar days ending on the newest Sleep Record date, using the history the integration has saved. Days without a Sleep Record count as zero hours. Both averages are disabled by default. Enable either sensor from the CPAP device page in Home Assistant.
+    * Each average covers the 7 or 30 calendar days ending on the newest Sleep Record date, using the history the integration has saved. Days without a Sleep Record, and Sleep Records without usage, count as zero hours. Both averages are disabled by default. Enable either sensor from the CPAP device page in Home Assistant.
 1. CPAP Mask On/Off Count
 1. CPAP Current Data Date
     * The date assigned by myAir to the latest sleep record, including a record with zero usage.

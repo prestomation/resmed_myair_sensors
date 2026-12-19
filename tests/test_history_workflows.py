@@ -273,6 +273,7 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
         {"startDate": "2026-02-01", "totalUsage": 60},
         {"startDate": "2026-02-25", "totalUsage": 360},
         {"startDate": "2026-02-27", "totalUsage": 240},
+        {"startDate": "2026-02-28", "ahi": 1.0},
         {"startDate": "2026-03-03", "totalUsage": 120},
     ]
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -290,7 +291,8 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
         averages[days] = (state.state, state.attributes["icon"])
 
     # February 25 to March 3: 12 hours over 7 days. The 30 days from February 2
-    # add February 20 only: 20 hours over 30 days. Missing nights count as zero.
+    # add February 20 only: 20 hours over 30 days. Missing nights and the
+    # February 28 record without usage count as zero.
     assert averages == {7: ("1.71", "mdi:calendar-week"), 30: ("0.67", "mdi:calendar-month")}
 
 
