@@ -272,6 +272,8 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         await import_window(correction)
         # myAir reports March 4 late, after March 5 is already stored.
         await import_window([{"startDate": "2026-03-04", "totalUsage": 180, "ahi": 1.5}])
+        # A gap leaves no saved night in the window, so the total continues from the last one.
+        await import_window([{"startDate": "2026-03-07", "totalUsage": 30, "ahi": 0.9}])
         recovered = await recorder.async_get_sleep_history_from_recorder(hass, serial)
     finally:
         dt_util.set_default_time_zone(UTC)
@@ -282,6 +284,7 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         {"startDate": "2026-03-03", "totalUsage": 120, "ahi": 1.2},
         {"startDate": "2026-03-04", "totalUsage": 180, "ahi": 1.5},
         {"startDate": "2026-03-05", "totalUsage": 60, "ahi": 1.1},
+        {"startDate": "2026-03-07", "totalUsage": 30, "ahi": 0.9},
     ]
 
 
