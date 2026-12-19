@@ -154,8 +154,9 @@ def _async_migrate_usage_sensors(hass: HomeAssistant, config_entry: ConfigEntry)
     """Turn CPAP Usage Minutes into CPAP Usage and remove CPAP Usage Time.
 
     Recorder moves recorded states and statistics when an entity ID changes, so
-    CPAP Usage keeps the history of CPAP Usage Minutes. An entity ID the user chose
-    is kept. A unit the user chose still applies; otherwise the sensor switches to
+    CPAP Usage keeps the history of CPAP Usage Minutes. An entity ID ending in
+    cpap_usage_minutes, with or without a number, is renamed and any other ID is
+    kept. A unit the user chose still applies; otherwise the sensor switches to
     hours.
 
     Args:
@@ -168,8 +169,10 @@ def _async_migrate_usage_sensors(hass: HomeAssistant, config_entry: ConfigEntry)
             registry.async_remove(sensor.entity_id)
         elif sensor.unique_id.endswith("_totalUsage"):
             entity_id = sensor.entity_id
-            if entity_id.endswith("cpap_usage_minutes"):
-                object_id = entity_id.removeprefix(f"{SENSOR_DOMAIN}.").removesuffix("_minutes")
+            if entity_id.rstrip("_0123456789").endswith("cpap_usage_minutes"):
+                object_id = entity_id.removeprefix(f"{SENSOR_DOMAIN}.").replace(
+                    "cpap_usage_minutes", "cpap_usage"
+                )
                 entity_id = registry.async_get_available_entity_id(SENSOR_DOMAIN, object_id)
             registry.async_update_entity(
                 sensor.entity_id,

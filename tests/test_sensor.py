@@ -202,6 +202,7 @@ def test_coordinator_data_uses_empty_payload_for_untyped_data(raw_data: object) 
         ({"sleep_records": [{}]}, None, False),  # KeyError
         ({"sleep_records": [{"totalUsage": 10}]}, 0.17, True),  # Success
         ({"sleep_records": [{"totalUsage": 0}]}, 0.0, True),  # Zero usage stays available
+        ({"sleep_records": [{"totalUsage": -10}]}, 0.0, True),  # Negative usage, clamped
     ],
 )
 def test_usage_all_branches(

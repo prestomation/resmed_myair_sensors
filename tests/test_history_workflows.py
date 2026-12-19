@@ -285,12 +285,12 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
         assert entity_id is not None
         state = hass.states.get(entity_id)
         assert state is not None
-        averages[days] = state.state
+        averages[days] = (state.state, state.attributes["icon"])
 
     # February 25 to March 3: 12 hours over 7 days. The 30 days from February 2
     # add February 20 only: 20 hours over 30 days. Missing nights and the
     # February 28 record without usage count as zero.
-    assert averages == {7: "1.71", 30: "0.67"}
+    assert averages == {7: ("1.71", "mdi:calendar-week"), 30: ("0.67", "mdi:calendar-month")}
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
@@ -404,7 +404,7 @@ async def test_usage_averages_are_unavailable_without_saved_history(
 async def test_cpap_usage_keeps_usage_minutes_history(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Carry CPAP Usage Minutes history over to CPAP Usage and drop CPAP Usage Time.
+    """Carry CPAP Usage Minutes history to CPAP Usage, drop CPAP Usage Time, and disable averages.
 
     Args:
         recorder_mock (Recorder): In-memory Recorder holding the old sensor's history.
@@ -452,6 +452,14 @@ async def test_cpap_usage_keeps_usage_minutes_history(
 
     assert (entry.version, entry.minor_version) == (2, 2)
     assert registry.async_get(usage_time_entity_id) is None
+    for days in (7, 30):
+        average_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage{days}"
+        )
+        assert average_id is not None
+        average = registry.async_get(average_id)
+        assert average is not None
+        assert average.disabled_by == er.RegistryEntryDisabler.INTEGRATION
     entity_id = "sensor.bedroom_cpap_cpap_usage"
     state = hass.states.get(entity_id)
     assert state is not None
