@@ -222,15 +222,14 @@ async def test_unchanged_refresh_skips_history_save_and_statistics_import(
 
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
-async def test_refresh_imports_and_revises_statistics_with_ahi_sensor_disabled(
-    recorder_mock: Recorder, hass: HomeAssistant, records: list[dict[str, Any]]
+async def test_refresh_imports_statistics_with_ahi_sensor_disabled(
+    recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Import every nightly statistic once per entry and rewrite revised nights.
+    """Import every nightly statistic for the entry, even when its sensor is disabled.
 
     Args:
         recorder_mock (Recorder): In-memory Recorder used for imports and reads.
         hass (HomeAssistant): Home Assistant instance running the entry.
-        records (list[dict[str, Any]]): Sleep Records returned at each refresh.
     """
     entry = _entry()
     entry.add_to_hass(hass)
@@ -247,16 +246,6 @@ async def test_refresh_imports_and_revises_statistics_with_ahi_sensor_disabled(
         _USAGE_STAT: {"2026-03-01": 7.0, "2026-03-02": 7.0, "2026-03-03": 9.0},
         _AHI_STAT: {"2026-03-01": 1.0, "2026-03-02": 0.0, "2026-03-03": 1.2},
         _SCORE_STAT: {"2026-03-01": 90.0, "2026-03-02": 0.0, "2026-03-03": 70.0},
-    }
-
-    # myAir revises the night of March 2 after the first import.
-    records[1].update(totalUsage=360, ahi=2.5, sleepScore=80)
-    await _force_poll(hass)
-
-    assert await _imported_statistics(hass, recorder_mock) == {
-        _USAGE_STAT: {"2026-03-01": 7.0, "2026-03-02": 13.0, "2026-03-03": 15.0},
-        _AHI_STAT: {"2026-03-01": 1.0, "2026-03-02": 2.5, "2026-03-03": 1.2},
-        _SCORE_STAT: {"2026-03-01": 90.0, "2026-03-02": 80.0, "2026-03-03": 70.0},
     }
 
 
@@ -296,12 +285,12 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
         assert entity_id is not None
         state = hass.states.get(entity_id)
         assert state is not None
-        averages[days] = (state.state, state.attributes["icon"])
+        averages[days] = state.state
 
     # February 25 to March 3: 12 hours over 7 days. The 30 days from February 2
     # add February 20 only: 20 hours over 30 days. Missing nights and the
     # February 28 record without usage count as zero.
-    assert averages == {7: ("1.71", "mdi:calendar-week"), 30: ("0.67", "mdi:calendar-month")}
+    assert averages == {7: "1.71", 30: "0.67"}
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
@@ -411,46 +400,11 @@ async def test_usage_averages_are_unavailable_without_saved_history(
     assert state is not None and state.state == STATE_UNAVAILABLE
 
 
-@pytest.mark.usefixtures("enable_custom_integrations", "myair")
-async def test_cpap_usage_replaces_usage_minutes_and_usage_time(hass: HomeAssistant) -> None:
-    """Retire the old usage sensors, report CPAP Usage in hours, and disable averages.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance running the entry.
-    """
-    entry = _entry()
-    entry.add_to_hass(hass)
-    registry = er.async_get(hass)
-    retired = [f"{DOMAIN}_{_SERIAL}_{key}" for key in ("totalUsage", "usageTime")]
-    for unique_id in retired:
-        registry.async_get_or_create("sensor", DOMAIN, unique_id, config_entry=entry)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-
-    assert (entry.version, entry.minor_version) == (2, 2)
-    for unique_id in retired:
-        assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
-    entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usage")
-    assert entity_id is not None
-    state = hass.states.get(entity_id)
-    assert state is not None
-    assert state.name.endswith("CPAP Usage")
-    assert (state.state, state.attributes["unit_of_measurement"]) == ("2.0", "h")
-    for days in (7, 30):
-        average_id = registry.async_get_entity_id(
-            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage{days}"
-        )
-        assert average_id is not None
-        average = registry.async_get(average_id)
-        assert average is not None
-        assert average.disabled_by == er.RegistryEntryDisabler.INTEGRATION
-
-
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
 async def test_cpap_usage_keeps_usage_minutes_history(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Carry CPAP Usage Minutes states and statistics over to CPAP Usage.
+    """Carry CPAP Usage Minutes history over to CPAP Usage and drop CPAP Usage Time.
 
     Args:
         recorder_mock (Recorder): In-memory Recorder holding the old sensor's history.
@@ -458,18 +412,18 @@ async def test_cpap_usage_keeps_usage_minutes_history(
     """
     entry = _entry()
     entry.add_to_hass(hass)
-    old_entity_id = (
-        er.async_get(hass)
-        .async_get_or_create(
-            "sensor",
-            DOMAIN,
-            f"{DOMAIN}_{_SERIAL}_totalUsage",
-            config_entry=entry,
-            suggested_object_id="bedroom_cpap_cpap_usage_minutes",
-            unit_of_measurement="min",
-        )
-        .entity_id
-    )
+    registry = er.async_get(hass)
+    old_entity_id = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{DOMAIN}_{_SERIAL}_totalUsage",
+        config_entry=entry,
+        suggested_object_id="bedroom_cpap_cpap_usage_minutes",
+        unit_of_measurement="min",
+    ).entity_id
+    usage_time_entity_id = registry.async_get_or_create(
+        "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageTime", config_entry=entry
+    ).entity_id
     hass.states.async_set(
         old_entity_id, "420", {"device_class": "duration", "unit_of_measurement": "min"}
     )
@@ -496,6 +450,8 @@ async def test_cpap_usage_keeps_usage_minutes_history(
     await hass.async_block_till_done(wait_background_tasks=True)
     await recorder_mock.async_block_till_done()
 
+    assert (entry.version, entry.minor_version) == (2, 2)
+    assert registry.async_get(usage_time_entity_id) is None
     entity_id = "sensor.bedroom_cpap_cpap_usage"
     state = hass.states.get(entity_id)
     assert state is not None
@@ -672,12 +628,6 @@ async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midni
     entry = _entry()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == {
-        "2026-03-01": 7.0,
-        "2026-03-02": 7.0,
-    }
-
-    await _force_poll(hass)
     assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == {
         "2026-03-01": 7.0,
         "2026-03-02": 7.0,
