@@ -1,6 +1,6 @@
 # Observed myAir API
 
-This maintainer reference records a live integration smoke test, two Firefox captures, and GraphQL operations from myAir for Android 5.6.0.0.740. Live verification on November 25, 2026 used one signed-in account. Use the [curated GraphQL schema](../scripts/graphql_schema.json) for the integration's current query documents and known field types.
+This maintainer reference records a live integration smoke test, two Firefox captures, and GraphQL operations from myAir for Android 5.6.0.0.740 and 5.7.0.0.744. Live verification on November 25 and December 20, 2026 used one signed-in North American account. Use the [curated GraphQL schema](../scripts/graphql_schema.json) for the integration's current query documents and known field types.
 
 ## Regional URLs
 
@@ -141,11 +141,15 @@ These operations also returned HTTP 200 without GraphQL errors using the integra
 | `GetSleepSummary($date: AWSDate!)` | `getPatientWrapper.sleepSummary.totalUsageHours` was populated. `totalTimeAsleepMinutes`, `totalTimeInBedMinutes`, and `sleepSessions` depend on the account and night. See [sleep stages and time in bed](#sleep-stages-and-time-in-bed), and [sleep summary dates](#sleep-summary-dates) for the date offset. The query selects session start and end, time asleep, duration, and samples with start, end, and sleep stage. It also selects the patient's health-sharing settings. |
 | `GetEquipment` | `resupplyInfo` returned `dueDate` and `totalDays`. The CPAP and mask component lists returned replacement information with `dueDate`, `totalDays`, and `remainingDays`. The query also selects mask cushion type and material, device and mask image URLs, and equipment schedule configuration. |
 
-The integration requests a subset of `GetEquipment` for its equipment replacement sensors: the device serial number, mask code and name, and each component's `componentType`, `localizedName`, and `replacementInfo`. The live response had one device with three components and one mask with three components. The values of `componentType` and the format of `dueDate` were not recorded.
+The integration requests a subset of `GetEquipment` for its equipment replacement sensors: the device serial number, mask code and name, and each component's `componentType`, `localizedName`, and `replacementInfo`. The live responses had one device with three components and one mask with three components. `componentType` was `filter`, `humidifierTub`, or `tube` for the device and `cushion`, `frame`, or `headgear` for the mask. `dueDate` was a `YYYY-MM-DD` date. `remainingDays` counts from the current date and is negative once a component is overdue.
 
 ### Recording a replacement and changing the interval
 
-The Android app 5.7.0.0.744 (from Google Play, inspected December 20, 2026) has one mutation per kind of equipment. Each records a replacement date, a new number of days between replacements, or both, for each component listed. The documents below drop the app's field aliases.
+The Android app 5.7.0.0.744, installed from Google Play on December 20, 2026, has one mutation for the CPAP device and one for masks. Each sets a component's replacement date, its number of days between replacements, or both. Both mutations were sent to a live account; [Live test](#live-test) gives the results.
+
+#### Documents
+
+These are the app's documents without its field aliases. The app aliases `components` as `fgComponents` or `maskComponents`, and `replacementInfo` as `fgComponentReplacementInfo` or `maskComponentReplacementInfo`. The live test sent the aliased form with a smaller selection.
 
 ```graphql
 mutation UpdateFgComponents($input: UpdateFlowGeneratorInput!) {
@@ -165,23 +169,101 @@ mutation UpdateMaskComponents($input: UpdateMaskInput!) {
 }
 ```
 
-| Input type | Fields |
-| --- | --- |
-| `UpdateFlowGeneratorInput` | `serialNumber`, `componentUpdates: [UpdateFgComponentInput]` |
-| `UpdateMaskInput` | `maskManufacturerName`, `maskCode`, `componentUpdates: [UpdateMaskComponentInput]` |
-| `UpdateFgComponentInput` | `componentType: FgComponentType` (`humidifierTub`, `filter`, `tube`), optional `replacedDate`, optional `recurrenceDays` |
-| `UpdateMaskComponentInput` | `componentType: MaskComponentType` (`cushion`, `frame`, `headgear`), optional `replacedDate`, optional `recurrenceDays` |
+The mutations use the same endpoint, headers, and bearer token as the integration's queries.
 
-- `replacedDate` is a `YYYY-MM-DD` date: the app formats a `LocalDate` with `ISO_LOCAL_DATE`.
-- `recurrenceDays` is an integer. The app sends a replacement and an interval change as separate calls, each with only the field it changes.
-- The allowed interval for each component type comes from `getFeatureMetadata.equipmentManagement.scheduleConfig` (`minRecurrenceDays`, `maxRecurrenceDays`, `recommendedRecurrenceDays`) in `GetEquipment`. The app shows equipment management only when `equipmentManagement.enabled` is true.
-- Both mutations were tested on one North American account on December 20, 2026, with the owner's approval. Each returns a list: `updateMask` the updated mask and `updateFlowGenerator` the updated device, with every component of it, not only the one changed.
-  - Setting `replacedDate` to an earlier date moved `dueDate` to that date plus `totalDays`. The other components were unchanged.
-  - Raising `recurrenceDays` by one moved `dueDate` a day later and set `totalDays` to the new value. Setting it back restored both.
-  - `GetEquipment` returned the same values as the mutation response straight afterwards.
-- On that account, `scheduleConfig` gave every component a maximum of 365 days and a minimum equal to its recommended interval. The minimum and recommended interval for a cushion depend on its `cushionType`.
-- A mask update needs `maskManufacturerName`, which the integration's `GetEquipment` subset does not select yet.
-- The myAir web client has none of these mutations. Its mutations are `updatePatient`, `clearNotifications`, `addFlowGeneratorV2`, `removeFgDevice`, `addMask`, `removeMask`, and `submitMaskAnswers`.
+#### Input types
+
+Field names come from the app's generated input classes and their serializers. Whether a field is required comes from the generated code: Apollo Kotlin wraps nullable input fields in `Optional`, so the fields marked optional are nullable in the schema and the others are non-null. Scalar names other than `Int` were not recorded.
+
+| Input type | Field | Required | Value |
+| --- | --- | --- | --- |
+| `UpdateFlowGeneratorInput` | `serialNumber` | Yes | Device serial number from `GetEquipment` |
+| | `componentUpdates` | Yes | List of `UpdateFgComponentInput` |
+| `UpdateMaskInput` | `maskManufacturerName` | Yes | `maskManufacturerName` from `GetEquipment` |
+| | `maskCode` | Yes | `maskCode` from `GetEquipment` |
+| | `componentUpdates` | Yes | List of `UpdateMaskComponentInput` |
+| `UpdateFgComponentInput` | `componentType` | Yes | `FgComponentType`: `humidifierTub`, `filter`, or `tube` |
+| `UpdateMaskComponentInput` | `componentType` | Yes | `MaskComponentType`: `cushion`, `frame`, or `headgear` |
+| Both component inputs | `replacedDate` | No | `YYYY-MM-DD`: the app formats a `LocalDate` with `ISO_LOCAL_DATE` |
+| | `recurrenceDays` | No | `Int`: days between replacements |
+
+The integration's `GetEquipment` subset does not select `maskManufacturerName`, so a mask update needs that field added.
+
+#### Interval limits
+
+`GetEquipment` returns the allowed interval in `getFeatureMetadata.equipmentManagement.scheduleConfig`, a list of `ResupplyScheduleConfigItem`, `FgEquipmentReplacementScheduleConfigItem`, and `MaskEquipmentReplacementScheduleConfigItem`. Each equipment item has `componentType`, `recommendedRecurrenceDays`, `minRecurrenceDays`, and `maxRecurrenceDays`. Mask items also have `cushionType` and `cushionMaterial`. The [Android `GetEquipment` document](#query-documents) has the full selection.
+
+On the tested account, `equipmentManagement.enabled` was `true` and the values in days were:
+
+| Component | Recommended | Minimum | Maximum |
+| --- | --- | --- | --- |
+| `filter` | 15 | 15 | 365 |
+| `tube` | 90 | 90 | 365 |
+| `humidifierTub` | 180 | 180 | 365 |
+| `cushion` with `cushionType` `fullFace` | 30 | 30 | 365 |
+| `cushion` with `cushionType` `nasal`, `nasalPillows`, or `oral` | 15 | 15 | 365 |
+| `frame` | 90 | 90 | 365 |
+| `headgear` | 180 | 180 | 365 |
+
+The `ResupplyScheduleConfigItem` had no values. Other accounts and regions may differ.
+
+#### Live test
+
+On December 20, 2026, with the account owner's approval, six mutations were sent to one North American account with one device and one mask. Each component update listed one component and set one field. In the table, D is the test date. Before the test, the cushion and the filter each had a 15-day interval and were 10 days overdue.
+
+| Mutation | Component | Field set | Result |
+| --- | --- | --- | --- |
+| `UpdateMaskComponents` | `cushion` | `replacedDate` D − 4 | `dueDate` D + 11, `totalDays` 15, `remainingDays` 11 |
+| `UpdateMaskComponents` | `cushion` | `recurrenceDays` 16 | `dueDate` D + 12, `totalDays` 16, `remainingDays` 12 |
+| `UpdateMaskComponents` | `cushion` | `recurrenceDays` 15 | `dueDate` D + 11, `totalDays` 15, `remainingDays` 11 |
+| `UpdateFgComponents` | `filter` | `replacedDate` D − 4 | `dueDate` D + 11, `totalDays` 15, `remainingDays` 11 |
+| `UpdateFgComponents` | `filter` | `recurrenceDays` 16 | `dueDate` D + 12, `totalDays` 16, `remainingDays` 12 |
+| `UpdateFgComponents` | `filter` | `recurrenceDays` 15 | `dueDate` D + 11, `totalDays` 15, `remainingDays` 11 |
+
+- Every call returned HTTP 200 with no GraphQL errors.
+- `dueDate` was the last `replacedDate` plus `recurrenceDays`. `recurrenceDays` set `totalDays`.
+- `updateMask` and `updateFlowGenerator` each returned a list. On this account it held one item, the updated mask or device, with all three of its components. Whether an account with several masks or devices gets only the updated one was not tested.
+- The other components kept their values. A `GetEquipment` request after each call returned the values from the mutation response.
+- The test script did not log the body of the first response, only that `updateMask` was a list. The table's first row comes from the next `GetEquipment` request.
+
+The response to the last cushion call had this shape, with the other components' values omitted:
+
+```json
+{
+  "data": {
+    "updateMask": [
+      {
+        "maskComponents": [
+          {
+            "componentType": "cushion",
+            "maskComponentReplacementInfo": { "dueDate": "YYYY-MM-DD", "totalDays": 15, "remainingDays": 11 }
+          },
+          { "componentType": "frame", "maskComponentReplacementInfo": { "...": "..." } },
+          { "componentType": "headgear", "maskComponentReplacementInfo": { "...": "..." } }
+        ]
+      }
+    ]
+  }
+}
+```
+
+#### Not yet verified
+
+- Inferred from the app code, not observed: the app sends a replacement and an interval change as separate calls, each setting one field. The two code paths that build component updates each set only `replacedDate` or only `recurrenceDays`.
+- Not tested: an interval outside the limits, a future `replacedDate`, both fields in one update, several components in one call, and the error format of a rejected mutation.
+- Not checked: whether the app hides equipment management when `equipmentManagement.enabled` is `false`, and whether other regions offer these mutations.
+
+#### Other clients
+
+The myAir web client has none of these mutations. Its mutations are `updatePatient`, `clearNotifications`, `addFlowGeneratorV2`, `removeFgDevice`, `addMask`, `removeMask`, and `submitMaskAnswers`.
+
+#### Android 5.7.0.0.744 operations
+
+The app's code contains these GraphQL documents. Only the operations named elsewhere on this page have been sent to the live API.
+
+- Queries: `GetAboutMe`, `GetAchievements`, `GetCoaching`, `GetConsents`, `GetDailyTherapyData`, `GetDashboard`, `GetDeviceSettingsRecommendations`, `GetEquipment`, `GetFeatureMetadata`, `GetGoalCalendarItems`, `GetHealthSharingEnabled`, `GetHistory`, `GetMaskFeatureMetadata`, `GetMaskQuestions`, `GetMyHealthProfile`, `GetNarrativeScreens`, `GetOutreachPreferences`, `GetPatientInfo`, `GetPermissions`, `GetPtaStatus`, `GetPtcsInfo`, `GetSleepSummary`, `GetSleepTests`, `GetSnapReorder`, `GetSnapResupply`, `GetStreakDetails`, `GetTherapyCheckInHistory`, `GetTrends`, `GetUserProfile`
+- Mutations: `AddFgDevice`, `AddHealthMetricV2`, `AddMask`, `AddSleepMetricSamples`, `AddSleepTest`, `BookSnapReorder`, `ClearNotifications`, `DeleteHealthSamples`, `DismissCard`, `GenerateSnapOTP`, `RemoveFgDevice`, `RemoveMask`, `SendEngagementEvents`, `SubmitMaskAnswers`, `UpdateAboutMe`, `UpdateAdditionalPatientInfo`, `UpdateDeviceSettingsRecommendation`, `UpdateFgComponents`, `UpdateFgMetadata`, `UpdateMaskComponents`, `UpdateMyHealthProfile`, `UpdateOutreachPreferences`, `UpdatePermissions`, `UpdatePtaStatus`, `UpdateResupplyInfo`, `VerifySnapOTP`, `submitCCIData`, `updatePTCSInfo`
+- Subscription: `notification`
 
 ### Sleep summary dates
 
