@@ -42,10 +42,14 @@ The integration's [setup form](../custom_components/resmed_myair/config_flow.py)
 
 The separate [myAir Asia app](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) (`com.resmed.myair.apac`) serves Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, and Vietnam. It uses the `NA` route's servers, as described in [myAir Asia](#myair-asia).
 
-| Untested markets | Expected option | Evidence and current limits |
+| Markets | Setup option | Evidence |
 | --- | --- | --- |
-| New Zealand, Argentina, Brazil, Chile, Colombia, Mexico | Americas and Asia-Pacific (`NA`) | ResMed groups these with Australia and the US for web and mobile app availability. They use the global app, whose only non-European production identity environment is the `NA` route's. No account from these markets was authenticated in this investigation. |
-| South Africa | Europe (`EU`) | ResMed lists web and app availability in its Europe group. The integration's Europe route was outside this investigation's live tests. |
+| United States | Americas and Asia-Pacific (`NA`) | The live smoke test and authenticated comparisons in this reference used one US account. |
+| Australia | Americas and Asia-Pacific (`NA`) | User reports only. [Issue #62](https://github.com/prestomation/resmed_myair_sensors/issues/62) (2024) reported an Australian account working through the US sign-in. [Issue #12](https://github.com/prestomation/resmed_myair_sensors/issues/12) (2022), an Australian sign-in failure, was closed as completed. |
+| Hong Kong, India, Indonesia, Japan, Malaysia, Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam | Americas and Asia-Pacific (`NA`) | A Singapore account signed in through the myAir Asia app and the integration's smoke test. Placeholder sign-ins for India and Taiwan reached the same identity host. See [myAir Asia](#myair-asia). |
+| New Zealand, Argentina, Brazil, Chile, Colombia, Mexico | Americas and Asia-Pacific (`NA`) | No user report found. ResMed groups these with Australia and the US for web and mobile app availability, and the global app's only non-European production identity environment is the `NA` route's. |
+| Europe | Europe (`EU`) | User reports only. [Issue #170](https://github.com/prestomation/resmed_myair_sensors/issues/170) (2026) described an EU account receiving data. [Issue #25](https://github.com/prestomation/resmed_myair_sensors/issues/25), an EU sign-in failure, was closed as completed. |
+| South Africa | Europe (`EU`) | No user report found. ResMed lists web and app availability in its Europe group. |
 
 ### myAir Asia
 
