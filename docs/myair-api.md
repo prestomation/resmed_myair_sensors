@@ -143,17 +143,40 @@ These operations also returned HTTP 200 without GraphQL errors using the integra
 
 The integration requests a subset of `GetEquipment` for its equipment replacement sensors: the device serial number, mask code and name, and each component's `componentType`, `localizedName`, and `replacementInfo`. The live response had one device with three components and one mask with three components. The values of `componentType` and the format of `dueDate` were not recorded.
 
-### Recording a replacement
+### Recording a replacement and changing the interval
 
-No operation for marking a component as replaced has been identified.
+The Android app 5.7.0.0.744 (from Google Play, inspected December 20, 2026) has one mutation per kind of equipment. Each records a replacement date, a new number of days between replacements, or both, for each component listed. This comes from the app code only: neither mutation has been sent to a live account. The documents below drop the app's field aliases.
 
-| Source | Result |
+```graphql
+mutation UpdateFgComponents($input: UpdateFlowGeneratorInput!) {
+  updateFlowGenerator(input: $input) {
+    serialNumber
+    components { componentType replacementInfo { dueDate totalDays remainingDays } }
+  }
+}
+
+mutation UpdateMaskComponents($input: UpdateMaskInput!) {
+  updateMask(input: $input) {
+    manufacturer
+    maskManufacturerName
+    maskCode
+    components { componentType replacementInfo { dueDate totalDays remainingDays } }
+  }
+}
+```
+
+| Input type | Fields |
 | --- | --- |
-| myAir web client JavaScript from `https://myair.resmed.com`, checked December 20, 2026 | Its GraphQL mutations are `updatePatient`, `clearNotifications`, `addFlowGeneratorV2`, `removeFgDevice`, `addMask`, `removeMask`, and `submitMaskAnswers`. None takes a component or replacement date in the documents inspected. The bundle does not select component `replacementInfo`. |
-| Firefox captures | They contain no equipment mutation. |
-| Android 5.6.0.0.740 | The earlier inspection recorded read operations only. Its mutations were not recorded, and the package was not available for a second inspection. |
+| `UpdateFlowGeneratorInput` | `serialNumber`, `componentUpdates: [UpdateFgComponentInput]` |
+| `UpdateMaskInput` | `maskManufacturerName`, `maskCode`, `componentUpdates: [UpdateMaskComponentInput]` |
+| `UpdateFgComponentInput` | `componentType: FgComponentType` (`humidifierTub`, `filter`, `tube`), optional `replacedDate`, optional `recurrenceDays` |
+| `UpdateMaskComponentInput` | `componentType: MaskComponentType` (`cushion`, `frame`, `headgear`), optional `replacedDate`, optional `recurrenceDays` |
 
-Establishing the operation needs the mutation document and input type from an Android package that includes equipment management, or a capture of the app recording a replacement.
+- `replacedDate` is a `YYYY-MM-DD` date: the app formats a `LocalDate` with `ISO_LOCAL_DATE`.
+- `recurrenceDays` is an integer. The app sends a replacement and an interval change as separate calls, each with only the field it changes.
+- The allowed interval for each component type comes from `getFeatureMetadata.equipmentManagement.scheduleConfig` (`minRecurrenceDays`, `maxRecurrenceDays`, `recommendedRecurrenceDays`) in `GetEquipment`. The app shows equipment management only when `equipmentManagement.enabled` is true.
+- A mask update needs `maskManufacturerName`, which the integration's `GetEquipment` subset does not select yet.
+- The myAir web client has none of these mutations. Its mutations are `updatePatient`, `clearNotifications`, `addFlowGeneratorV2`, `removeFgDevice`, `addMask`, `removeMask`, and `submitMaskAnswers`.
 
 ### Sleep summary dates
 
