@@ -37,6 +37,8 @@ _NIGHTLY_THERAPY_QUERY = """query GetDailyTherapyData($startDate: AWSDate!, $end
 }"""
 
 
+# The schedule items alias componentType because myAir rejects the two fields under
+# one name: they have different enum types.
 _EQUIPMENT_QUERY = """query GetEquipment {
     getPatientWrapper {
         fgDevices {
@@ -48,8 +50,10 @@ _EQUIPMENT_QUERY = """query GetEquipment {
             }
         }
         masks {
+            maskManufacturerName
             maskCode
             localizedName
+            cushionType
             components {
                 componentType
                 localizedName
@@ -57,6 +61,33 @@ _EQUIPMENT_QUERY = """query GetEquipment {
             }
         }
     }
+    getFeatureMetadata {
+        equipmentManagement {
+            scheduleConfig {
+                __typename
+                ... on FgEquipmentReplacementScheduleConfigItem {
+                    fgComponentType: componentType minRecurrenceDays maxRecurrenceDays
+                }
+                ... on MaskEquipmentReplacementScheduleConfigItem {
+                    maskComponentType: componentType
+                    cushionType
+                    minRecurrenceDays
+                    maxRecurrenceDays
+                }
+            }
+        }
+    }
+}"""
+
+# The responses list every component of the updated device or mask. Only the update
+# itself matters: the coordinator requests the equipment again afterwards.
+_UPDATE_DEVICE_EQUIPMENT_MUTATION = """
+mutation UpdateFgComponents($input: UpdateFlowGeneratorInput!) {
+    updateFlowGenerator(input: $input) { serialNumber }
+}"""
+
+_UPDATE_MASK_EQUIPMENT_MUTATION = """mutation UpdateMaskComponents($input: UpdateMaskInput!) {
+    updateMask(input: $input) { maskCode }
 }"""
 
 
@@ -381,7 +412,59 @@ class RESTClient(MyAirClient):
         result = await self._graphql.query("GetEquipment", _EQUIPMENT_QUERY)
         data = _required_mapping(result.get("data"), "Invalid equipment response")
         wrapper = _required_mapping(data.get("getPatientWrapper"), "Invalid equipment patient")
-        return equipment_from_api(wrapper, serial)
+        metadata = data.get("getFeatureMetadata")
+        management = metadata.get("equipmentManagement") if isinstance(metadata, Mapping) else None
+        schedule_config = (
+            management.get("scheduleConfig") if isinstance(management, Mapping) else None
+        )
+        return equipment_from_api(wrapper, serial, schedule_config)
+
+    async def update_equipment(
+        self,
+        serial: str,
+        component: MyAirEquipmentComponent,
+        *,
+        replaced_date: dt.date | None = None,
+        recurrence_days: int | None = None,
+    ) -> None:
+        """Record a replacement date or a replacement interval for one component.
+
+        Args:
+            serial (str): Serial of the CPAP device that owns a device component.
+            component (MyAirEquipmentComponent): Component to update.
+            replaced_date (dt.date | None): Date the component was replaced.
+            recurrence_days (int | None): New number of days between replacements.
+
+        Raises:
+            ParsingError: myAir did not confirm the update.
+        """
+        update: dict[str, Any] = {"componentType": component.component_type}
+        if replaced_date is not None:
+            update["replacedDate"] = replaced_date.isoformat()
+        if recurrence_days is not None:
+            update["recurrenceDays"] = recurrence_days
+        if component.mask_code is None:
+            operation, document, field = (
+                "UpdateFgComponents",
+                _UPDATE_DEVICE_EQUIPMENT_MUTATION,
+                "updateFlowGenerator",
+            )
+            update_input: dict[str, Any] = {"serialNumber": serial, "componentUpdates": [update]}
+        else:
+            operation, document, field = (
+                "UpdateMaskComponents",
+                _UPDATE_MASK_EQUIPMENT_MUTATION,
+                "updateMask",
+            )
+            update_input = {
+                "maskManufacturerName": component.mask_manufacturer_name,
+                "maskCode": component.mask_code,
+                "componentUpdates": [update],
+            }
+        result = await self._graphql.query(operation, document, variables={"input": update_input})
+        data = _required_mapping(result.get("data"), "Invalid equipment update response")
+        if not data.get(field):
+            raise ParsingError("myAir did not confirm the equipment update")
 
     async def get_user_device_data(self, initial: bool = False) -> MyAirDevice:
         """Fetch and normalize the account's assigned flow-generator device.

@@ -261,9 +261,10 @@
       ]
     },
     "GetEquipment": {
-      "query": "query GetEquipment { getPatientWrapper { fgDevices { serialNumber components { componentType localizedName replacementInfo { dueDate totalDays remainingDays } } } masks { maskCode localizedName components { componentType localizedName replacementInfo { dueDate totalDays remainingDays } } } } }",
+      "query": "query GetEquipment { getPatientWrapper { fgDevices { serialNumber components { componentType localizedName replacementInfo { dueDate totalDays remainingDays } } } masks { maskManufacturerName maskCode localizedName cushionType components { componentType localizedName replacementInfo { dueDate totalDays remainingDays } } } } getFeatureMetadata { equipmentManagement { scheduleConfig { __typename ... on FgEquipmentReplacementScheduleConfigItem { fgComponentType: componentType minRecurrenceDays maxRecurrenceDays } ... on MaskEquipmentReplacementScheduleConfigItem { maskComponentType: componentType cushionType minRecurrenceDays maxRecurrenceDays } } } } }",
       "notes": [
-        "Subset of the Android query documented in docs/myair-api.md. The full query was verified live; this subset has not been run separately."
+        "Subset of the Android query documented in docs/myair-api.md, used by the equipment sensors, buttons, and actions. Verified live on December 20, 2026.",
+        "componentType must be aliased in the schedule items: unaliased, myAir rejects the query with a FieldsConflict validation error."
       ]
     },
     "UpdateFgComponents": {

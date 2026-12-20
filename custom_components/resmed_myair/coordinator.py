@@ -32,6 +32,7 @@ from .client.myair_client import (
 from .const import (
     DEFAULT_UPDATE_RATE_MIN,
     DOMAIN,
+    EQUIPMENT_ENTITY_DOMAINS,
     EQUIPMENT_KEY_PREFIX,
     HISTORY_STORE_VERSION,
     MAX_HISTORY_DAYS,
@@ -89,6 +90,32 @@ def sensor_unique_id(config_entry_id: str, serial: str | None, key: str) -> str:
     """
     marker = serial or f"{_PROVISIONAL_MARKER}{config_entry_id}"
     return f"{DOMAIN}_{marker}_{key}"
+
+
+def _check_interval(component: MyAirEquipmentComponent, recurrence_days: int | None) -> None:
+    """Reject an interval outside the limits myAir offers, which myAir itself accepts.
+
+    Args:
+        component (MyAirEquipmentComponent): Component whose interval would change.
+        recurrence_days (int | None): Requested days between replacements, if any.
+
+    Raises:
+        ServiceValidationError: The interval is below the minimum or above the maximum.
+    """
+    if recurrence_days is None:
+        return
+    low = component.min_days or 1
+    high = component.max_days
+    if recurrence_days < low or (high is not None and recurrence_days > high):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="equipment_interval_out_of_range",
+            translation_placeholders={
+                "days": str(recurrence_days),
+                "minimum": str(low),
+                "maximum": str(high) if high is not None else "-",
+            },
+        )
 
 
 def device_mismatch_issue_id(config_entry_id: str) -> str:
@@ -343,9 +370,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
     async def _async_get_equipment(self, serial: str) -> tuple[MyAirEquipmentComponent, ...]:
         """Return equipment data, requesting it only when an entity needs it.
 
-        While any equipment sensor is enabled, the data is requested again after a
-        few hours, on a new day, or by a force poll. While none is registered, it is
-        requested at most once a day so that the sensors can be created.
+        While any equipment sensor or button is enabled, the data is requested again
+        after a few hours, on a new day, or by a force poll. While none is registered,
+        it is requested at most once a day so that the entities can be created.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
@@ -367,7 +394,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             for entry in er.async_entries_for_config_entry(
                 er.async_get(self.hass), self.config_entry.entry_id
             )
-            if entry.domain == "sensor" and entry.unique_id.startswith(prefix)
+            if entry.domain in EQUIPMENT_ENTITY_DOMAINS and entry.unique_id.startswith(prefix)
         ]
         if registered:
             if all(entry.disabled for entry in registered):
@@ -394,6 +421,86 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         else:
             self._equipment_fetched_at = now
         return self._equipment
+
+    async def async_update_equipment(
+        self,
+        key: str,
+        *,
+        replaced_date: date | None = None,
+        recurrence_days: int | None = None,
+    ) -> None:
+        """Record a replacement or a new interval in myAir, then refresh the equipment.
+
+        Args:
+            key (str): Key of the equipment component.
+            replaced_date (date | None): Date the component was replaced.
+            recurrence_days (int | None): New number of days between replacements.
+
+        Raises:
+            HomeAssistantError: myAir did not accept the update.
+            ServiceValidationError: The component is unknown, the CPAP device is
+                unverified, the entry was unloaded, or the interval is outside the
+                limits myAir offers for the component.
+        """
+        async with self._client_lock:
+            self._require_loaded_entry("equipment_entry_unloaded")
+            serial = self._serial
+            if serial is None or self.data is None or self.data.withheld:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="equipment_device_unverified"
+                )
+            try:
+                async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
+                    await self.myair_client.connect()
+                    component = await self._async_equipment_component(serial, key)
+                    _check_interval(component, recurrence_days)
+                    try:
+                        await self.myair_client.update_equipment(
+                            serial,
+                            component,
+                            replaced_date=replaced_date,
+                            recurrence_days=recurrence_days,
+                        )
+                    except StaleSessionError:
+                        # myAir rejected the session, so the update was not applied.
+                        await self.myair_client.connect(force=True)
+                        await self.myair_client.update_equipment(
+                            serial,
+                            component,
+                            replaced_date=replaced_date,
+                            recurrence_days=recurrence_days,
+                        )
+            except TIMELINE_REQUEST_ERRORS as err:
+                _LOGGER.debug("Equipment update failed: %s", type(err).__name__)
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="equipment_update_failed"
+                ) from err
+        self._equipment_forced = True
+        await self.async_refresh()
+
+    async def _async_equipment_component(self, serial: str, key: str) -> MyAirEquipmentComponent:
+        """Return a component from the latest equipment data, requesting it if needed.
+
+        Args:
+            serial (str): Serial of the Configured CPAP Device.
+            key (str): Key of the equipment component.
+
+        Returns:
+            MyAirEquipmentComponent: The component myAir lists under that key.
+
+        Raises:
+            ServiceValidationError: myAir does not list the component.
+        """
+        component = next((item for item in self._equipment if item.key == key), None)
+        if component is None:
+            self._equipment = await self.myair_client.get_equipment(serial)
+            self._equipment_fetched_at = dt_util.utcnow()
+            component = next((item for item in self._equipment if item.key == key), None)
+        if component is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="equipment_unknown_component"
+            )
+        return component
 
     def _import_statistics(self, sleep_records: tuple[MyAirSleepRecord, ...]) -> None:
         """Queue this refresh's Sleep Records for Recorder statistics.
@@ -622,16 +729,21 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             return timeline
 
     def _require_loaded_timeline_entry(self) -> None:
+        """Reject a timeline action if its original coordinator has been unloaded."""
+        self._require_loaded_entry("timeline_entry_unloaded")
+
+    def _require_loaded_entry(self, translation_key: str) -> None:
         """Reject an action if its original coordinator has been unloaded.
+
+        Args:
+            translation_key (str): Error to raise.
 
         Raises:
             ServiceValidationError: The entry is no longer using this coordinator.
         """
         entry = self.config_entry
         if entry.state is not ConfigEntryState.LOADED or entry.runtime_data is not self:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="timeline_entry_unloaded"
-            )
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key=translation_key)
 
     async def _async_connect(self, *, force: bool = False) -> None:
         """Authenticate for a coordinator refresh and map auth failures.

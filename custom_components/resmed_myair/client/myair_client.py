@@ -132,3 +132,21 @@ class MyAirClient(ABC):
         Returns:
             tuple[MyAirEquipmentComponent, ...]: Components myAir lists for the equipment.
         """
+
+    @abstractmethod
+    async def update_equipment(
+        self,
+        serial: str,
+        component: MyAirEquipmentComponent,
+        *,
+        replaced_date: date | None = None,
+        recurrence_days: int | None = None,
+    ) -> None:
+        """Record a replacement date or a replacement interval for one component.
+
+        Args:
+            serial (str): Serial of the CPAP device that owns a device component.
+            component (MyAirEquipmentComponent): Component to update.
+            replaced_date (date | None): Date the component was replaced.
+            recurrence_days (int | None): New number of days between replacements.
+        """

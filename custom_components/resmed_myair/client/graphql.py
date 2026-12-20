@@ -103,7 +103,7 @@ class MyAirGraphQLClient:
         query: str,
         initial: bool = False,
         *,
-        variables: Mapping[str, str] | None = None,
+        variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Post a myAir GraphQL operation and validate ResMed errors.
 
@@ -111,7 +111,7 @@ class MyAirGraphQLClient:
             operation_name (str): GraphQL operation name.
             query (str): GraphQL query text.
             initial (bool): Whether this query is part of initial config flow.
-            variables (Mapping[str, str] | None): GraphQL date variables when required.
+            variables (Mapping[str, Any] | None): GraphQL variables when required.
 
         Returns:
             dict[str, Any]: Decoded GraphQL response payload.

@@ -141,7 +141,7 @@ These operations also returned HTTP 200 without GraphQL errors using the integra
 | `GetSleepSummary($date: AWSDate!)` | `getPatientWrapper.sleepSummary.totalUsageHours` was populated. `totalTimeAsleepMinutes`, `totalTimeInBedMinutes`, and `sleepSessions` depend on the account and night. See [sleep stages and time in bed](#sleep-stages-and-time-in-bed), and [sleep summary dates](#sleep-summary-dates) for the date offset. The query selects session start and end, time asleep, duration, and samples with start, end, and sleep stage. It also selects the patient's health-sharing settings. |
 | `GetEquipment` | `resupplyInfo` returned `dueDate` and `totalDays`. The CPAP and mask component lists returned replacement information with `dueDate`, `totalDays`, and `remainingDays`. The query also selects mask cushion type and material, device and mask image URLs, and equipment schedule configuration. |
 
-The integration requests a subset of `GetEquipment` for its equipment replacement sensors: the device serial number, mask code and name, and each component's `componentType`, `localizedName`, and `replacementInfo`. The live responses had one device with three components and one mask with three components. `componentType` was `filter`, `humidifierTub`, or `tube` for the device and `cushion`, `frame`, or `headgear` for the mask. `dueDate` was a `YYYY-MM-DD` date. `remainingDays` counts from the current date and is negative once a component is overdue.
+The integration requests a subset of `GetEquipment` for its equipment replacement sensors and buttons: the device serial number; the mask's `maskManufacturerName`, `maskCode`, name, and `cushionType`; each component's `componentType`, `localizedName`, and `replacementInfo`; and the minimum and maximum days from `equipmentManagement.scheduleConfig`. Its buttons and actions send `UpdateFgComponents` and `UpdateMaskComponents` with a selection of only `serialNumber` or `maskCode`, because the integration requests `GetEquipment` again after an update. The live responses had one device with three components and one mask with three components. `componentType` was `filter`, `humidifierTub`, or `tube` for the device and `cushion`, `frame`, or `headgear` for the mask. `dueDate` was a `YYYY-MM-DD` date. `remainingDays` counts from the current date and is negative once a component is overdue.
 
 ### Recording a replacement and changing the interval
 
@@ -187,11 +187,10 @@ Field names come from the app's generated input classes and their serializers. W
 | Both component inputs | `replacedDate` | No | `YYYY-MM-DD`: the app formats a `LocalDate` with `ISO_LOCAL_DATE` |
 | | `recurrenceDays` | No | `Int`: days between replacements |
 
-The integration's `GetEquipment` subset does not select `maskManufacturerName`, so a mask update needs that field added.
 
 #### Interval limits
 
-`GetEquipment` returns the allowed interval in `getFeatureMetadata.equipmentManagement.scheduleConfig`, a list of `ResupplyScheduleConfigItem`, `FgEquipmentReplacementScheduleConfigItem`, and `MaskEquipmentReplacementScheduleConfigItem`. Each equipment item has `componentType`, `recommendedRecurrenceDays`, `minRecurrenceDays`, and `maxRecurrenceDays`. Mask items also have `cushionType` and `cushionMaterial`. The [Android `GetEquipment` document](#query-documents) has the full selection.
+`GetEquipment` returns the allowed interval in `getFeatureMetadata.equipmentManagement.scheduleConfig`, a list of `ResupplyScheduleConfigItem`, `FgEquipmentReplacementScheduleConfigItem`, and `MaskEquipmentReplacementScheduleConfigItem`. Each equipment item has `componentType`, `recommendedRecurrenceDays`, `minRecurrenceDays`, and `maxRecurrenceDays`. Mask items also have `cushionType` and `cushionMaterial`. A query must alias `componentType` in at least one of the two item types, as the app does with `fgComponentType` and `maskComponentType`. Without the aliases, myAir rejects the query with `Validation error of type FieldsConflict: componentType: they return differing types FgComponentType and MaskComponentType`. The [Android `GetEquipment` document](#query-documents) has the full selection.
 
 On the tested account, `equipmentManagement.enabled` was `true` and the values in days were:
 

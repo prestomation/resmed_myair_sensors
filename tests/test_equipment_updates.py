@@ -1,0 +1,671 @@
+"""Test recording equipment replacements and intervals through Home Assistant."""
+
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any
+from unittest.mock import patch
+
+from aiohttp.http_exceptions import HttpProcessingError
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
+import pytest
+
+from custom_components.resmed_myair.client.graphql import MyAirGraphQLClient
+from custom_components.resmed_myair.client.myair_client import StaleSessionError
+from custom_components.resmed_myair.client.rest_client import RESTClient
+from custom_components.resmed_myair.const import DOMAIN
+from custom_components.resmed_myair.models import MyAirDevice, MyAirSleepRecord
+from tests.common import MockConfigEntry, async_fire_time_changed, myair_entry
+
+_SERIAL = "SN123"
+_TODAY = date(2026, 1, 20)
+_FILTER = "equipment-device-filter"
+_TUBE = "equipment-device-tube"
+_CUSHION = "equipment-mask-M1-cushion"
+
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
+
+
+@dataclass
+class _Component:
+    """Replacement schedule the simulated myAir keeps for one component."""
+
+    replaced: date
+    total: int
+
+
+@dataclass
+class _FakeMyAir:
+    """Simulated myAir GraphQL API that applies equipment updates.
+
+    Attributes:
+        device (dict[str, _Component]): CPAP device components by type.
+        cushion (_Component): The mask's cushion.
+        listed (bool): Whether myAir lists the equipment.
+        failures (list[Exception | dict[str, Any]]): Errors to raise, or responses to
+            return, for the next update requests.
+        updates (list[tuple[str, dict[str, Any]]]): Update requests received.
+    """
+
+    device: dict[str, _Component] = field(
+        default_factory=lambda: {
+            "filter": _Component(date(2026, 1, 10), 15),
+            "tube": _Component(date(2025, 12, 1), 90),
+        }
+    )
+    cushion: _Component = field(default_factory=lambda: _Component(date(2026, 1, 10), 30))
+    listed: bool = True
+    failures: list[Exception | dict[str, Any]] = field(default_factory=list)
+    updates: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+
+    @staticmethod
+    def _component(component_type: str, name: str, item: _Component) -> dict[str, Any]:
+        """Describe a component as myAir lists it.
+
+        Args:
+            component_type (str): myAir's component type.
+            name (str): Display name.
+            item (_Component): Replacement schedule.
+
+        Returns:
+            dict[str, Any]: Raw component.
+        """
+        due = item.replaced + timedelta(days=item.total)
+        return {
+            "componentType": component_type,
+            "localizedName": name,
+            "replacementInfo": {
+                "dueDate": due.isoformat(),
+                "totalDays": item.total,
+                "remainingDays": (due - _TODAY).days,
+            },
+        }
+
+    def _equipment(self) -> dict[str, Any]:
+        """Build the GetEquipment response.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+        """
+        devices = [
+            {
+                "serialNumber": _SERIAL,
+                "components": [
+                    self._component(kind, kind.title(), item) for kind, item in self.device.items()
+                ],
+            }
+        ]
+        mask = {
+            "maskManufacturerName": "Maker",
+            "maskCode": "M1",
+            "localizedName": "Mask One",
+            "cushionType": "fullFace",
+            "components": [self._component("cushion", "Cushion", self.cushion)],
+        }
+        config = [
+            {
+                "__typename": "FgEquipmentReplacementScheduleConfigItem",
+                "fgComponentType": "filter",
+                "minRecurrenceDays": 15,
+                "maxRecurrenceDays": 365,
+            },
+            {
+                "__typename": "MaskEquipmentReplacementScheduleConfigItem",
+                "maskComponentType": "cushion",
+                "cushionType": "nasal",
+                "minRecurrenceDays": 15,
+                "maxRecurrenceDays": 365,
+            },
+            {
+                "__typename": "MaskEquipmentReplacementScheduleConfigItem",
+                "maskComponentType": "cushion",
+                "cushionType": "fullFace",
+                "minRecurrenceDays": 30,
+                "maxRecurrenceDays": 365,
+            },
+        ]
+        return {
+            "data": {
+                "getPatientWrapper": {
+                    "fgDevices": devices if self.listed else [],
+                    "masks": [mask] if self.listed else [],
+                },
+                "getFeatureMetadata": {"equipmentManagement": {"scheduleConfig": config}},
+            }
+        }
+
+    async def query(
+        self,
+        operation_name: str,
+        query: str,
+        initial: bool = False,
+        *,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Answer a GraphQL operation like myAir.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            query (str): GraphQL document.
+            initial (bool): Whether the request is part of setup.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+
+        Raises:
+            HttpProcessingError: The next queued update fails with a GraphQL error.
+            StaleSessionError: The next queued update is refused as unauthorized.
+        """
+        if operation_name == "GetEquipment":
+            return self._equipment()
+        assert variables is not None
+        self.updates.append((operation_name, dict(variables["input"])))
+        if self.failures:
+            failure = self.failures.pop(0)
+            if isinstance(failure, StaleSessionError):
+                raise StaleSessionError(str(failure))
+            if isinstance(failure, HttpProcessingError):
+                raise HttpProcessingError(code=failure.code, message=failure.message)
+            assert isinstance(failure, dict)
+            return failure
+        update_input = variables["input"]
+        if operation_name == "UpdateFgComponents":
+            assert update_input["serialNumber"] == _SERIAL
+            targets = self.device
+            field_name = "updateFlowGenerator"
+        else:
+            assert operation_name == "UpdateMaskComponents"
+            assert (update_input["maskManufacturerName"], update_input["maskCode"]) == (
+                "Maker",
+                "M1",
+            )
+            targets = {"cushion": self.cushion}
+            field_name = "updateMask"
+        for update in update_input["componentUpdates"]:
+            item = targets[update["componentType"]]
+            if "replacedDate" in update:
+                item.replaced = date.fromisoformat(update["replacedDate"])
+            if "recurrenceDays" in update:
+                item.total = update["recurrenceDays"]
+        return {"data": {field_name: [{"serialNumber": _SERIAL, "maskCode": "M1"}]}}
+
+
+@pytest.fixture
+def myair(freezer: FrozenDateTimeFactory) -> Iterator[_FakeMyAir]:
+    """Provide a simulated myAir API behind real entry setup.
+
+    Args:
+        freezer (FrozenDateTimeFactory): Clock, set to the morning of the test date.
+
+    Yields:
+        _FakeMyAir: The simulated API.
+    """
+    freezer.move_to("2026-01-20 10:00:00+00:00")
+    fake = _FakeMyAir()
+    with (
+        patch.object(RESTClient, "connect", return_value="SUCCESS"),
+        patch.object(
+            RESTClient,
+            "get_user_device_data",
+            return_value=MyAirDevice.from_api({"serialNumber": _SERIAL}),
+        ),
+        patch.object(
+            RESTClient,
+            "get_sleep_records",
+            return_value=[MyAirSleepRecord.from_api({"startDate": "2026-01-19", "ahi": 0.6})],
+        ),
+        patch.object(MyAirGraphQLClient, "query", side_effect=fake.query),
+    ):
+        yield fake
+
+
+def _entity_id(hass: HomeAssistant, domain: str, key: str) -> str:
+    """Find an equipment entity in the entity registry.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        domain (str): Entity domain.
+        key (str): Component key.
+
+    Returns:
+        str: Entity ID.
+    """
+    entity_id = er.async_get(hass).async_get_entity_id(domain, DOMAIN, f"{DOMAIN}_{_SERIAL}_{key}")
+    assert entity_id is not None
+    return entity_id
+
+
+async def _load(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, *enabled: tuple[str, str]
+) -> MockConfigEntry:
+    """Load an entry in UTC and enable equipment entities.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        freezer (FrozenDateTimeFactory): Clock.
+        *enabled (tuple[str, str]): Domain and component key of each entity to enable.
+
+    Returns:
+        MockConfigEntry: The loaded entry.
+    """
+    await hass.config.async_set_time_zone("UTC")
+    entry = myair_entry(_SERIAL)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    for domain, key in enabled:
+        registry.async_update_entity(_entity_id(hass, domain, key), disabled_by=None)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    return entry
+
+
+def _sensor(hass: HomeAssistant, key: str) -> tuple[str, Any]:
+    """Read an equipment sensor's days remaining and interval.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        key (str): Component key.
+
+    Returns:
+        tuple[str, Any]: State and ``total_days`` attribute.
+    """
+    state = hass.states.get(_entity_id(hass, "sensor", key))
+    assert state is not None
+    return state.state, state.attributes["total_days"]
+
+
+async def _call(hass: HomeAssistant, action: str, key: str, **data: Any) -> None:
+    """Call an equipment action on a component's sensor.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        action (str): Action name.
+        key (str): Component key.
+        **data (Any): Other action fields.
+    """
+    await hass.services.async_call(
+        DOMAIN,
+        action,
+        {"entity_id": _entity_id(hass, "sensor", key), **data},
+        blocking=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "operation", "owner"),
+    [
+        (_FILTER, "UpdateFgComponents", {"serialNumber": _SERIAL}),
+        (_CUSHION, "UpdateMaskComponents", {"maskManufacturerName": "Maker", "maskCode": "M1"}),
+    ],
+)
+async def test_button_records_a_replacement_today(
+    hass: HomeAssistant,
+    myair: _FakeMyAir,
+    freezer: FrozenDateTimeFactory,
+    key: str,
+    operation: str,
+    owner: dict[str, str],
+) -> None:
+    """Record today's replacement with the component's own mutation and show the new count.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        key (str): Component key.
+        operation (str): Mutation myAir expects for the component.
+        owner (dict[str, str]): Fields that identify the device or mask.
+    """
+    await _load(hass, freezer, ("button", key), ("sensor", key))
+    before, total = _sensor(hass, key)
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": _entity_id(hass, "button", key)}, blocking=True
+    )
+
+    component_type = key.rpartition("-")[2]
+    assert myair.updates == [
+        (
+            operation,
+            owner
+            | {
+                "componentUpdates": [
+                    {"componentType": component_type, "replacedDate": "2026-01-20"}
+                ]
+            },
+        )
+    ]
+    assert before != str(total)
+    assert _sensor(hass, key) == (str(total), total)
+
+
+async def test_buttons_start_disabled_and_keep_equipment_current_on_their_own(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Create disabled buttons, and keep an enabled button usable after a reload.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    registry = er.async_get(hass)
+    for key in (_FILTER, _TUBE, _CUSHION):
+        registered = registry.async_get(_entity_id(hass, "button", key))
+        assert registered is not None
+        assert registered.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    registry.async_update_entity(_entity_id(hass, "button", _FILTER), disabled_by=None)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(days=1, seconds=RELOAD_AFTER_UPDATE_DELAY + 1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(_entity_id(hass, "button", _FILTER))
+    assert state is not None
+    assert state.name == "CPAP Filter Replaced"
+    assert state.state != STATE_UNAVAILABLE
+
+    myair.listed = False
+    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.data.equipment == ()
+    state = hass.states.get(_entity_id(hass, "button", _FILTER))
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({}, "2026-01-20"),
+        ({"date": "2026-01-15"}, "2026-01-15"),
+        ({"date": date(2026, 1, 1)}, "2026-01-01"),
+    ],
+)
+async def test_replacement_action_records_today_or_an_earlier_date(
+    hass: HomeAssistant,
+    myair: _FakeMyAir,
+    freezer: FrozenDateTimeFactory,
+    data: dict[str, Any],
+    expected: str,
+) -> None:
+    """Record a replacement on the given date, today by default.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        data (dict[str, Any]): Date field of the action.
+        expected (str): Date sent to myAir.
+    """
+    await _load(hass, freezer, ("sensor", _FILTER))
+    await _call(hass, "record_equipment_replacement", _FILTER, **data)
+
+    assert myair.updates == [
+        (
+            "UpdateFgComponents",
+            {
+                "serialNumber": _SERIAL,
+                "componentUpdates": [{"componentType": "filter", "replacedDate": expected}],
+            },
+        )
+    ]
+    due = date.fromisoformat(expected) + timedelta(days=15)
+    assert _sensor(hass, _FILTER) == (str((due - _TODAY).days), 15)
+
+
+@pytest.mark.parametrize(
+    ("action", "key", "data", "translation_key"),
+    [
+        ("record_equipment_replacement", _FILTER, {"date": "2026-01-21"}, "equipment_future_date"),
+        ("record_equipment_replacement", _FILTER, {"date": "15/01/2026"}, "equipment_invalid_date"),
+        ("set_replacement_interval", _FILTER, {"days": 14}, "equipment_interval_out_of_range"),
+        ("set_replacement_interval", _FILTER, {"days": 366}, "equipment_interval_out_of_range"),
+        ("set_replacement_interval", _CUSHION, {"days": 29}, "equipment_interval_out_of_range"),
+        ("set_replacement_interval", _FILTER, {"days": 0}, "equipment_invalid_days"),
+        ("set_replacement_interval", _FILTER, {"days": 20.5}, "equipment_invalid_days"),
+        ("set_replacement_interval", _FILTER, {}, "equipment_invalid_days"),
+    ],
+)
+async def test_invalid_requests_are_rejected_before_myair(
+    hass: HomeAssistant,
+    myair: _FakeMyAir,
+    freezer: FrozenDateTimeFactory,
+    action: str,
+    key: str,
+    data: dict[str, Any],
+    translation_key: str,
+) -> None:
+    """Reject dates and intervals that myAir would accept but should not get.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        action (str): Action name.
+        key (str): Component key.
+        data (dict[str, Any]): Action fields.
+        translation_key (str): Expected error.
+    """
+    await _load(hass, freezer)
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, action, key, **data)
+    assert err.value.translation_key == translation_key
+    assert myair.updates == []
+
+
+@pytest.mark.parametrize(
+    ("key", "days", "operation"),
+    [
+        (_FILTER, 16, "UpdateFgComponents"),
+        (_FILTER, 365, "UpdateFgComponents"),
+        (_CUSHION, 30, "UpdateMaskComponents"),
+    ],
+)
+async def test_interval_action_sets_the_days_between_replacements(
+    hass: HomeAssistant,
+    myair: _FakeMyAir,
+    freezer: FrozenDateTimeFactory,
+    key: str,
+    days: int,
+    operation: str,
+) -> None:
+    """Send an interval within the component's limits and show the new schedule.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        key (str): Component key.
+        days (int): New interval.
+        operation (str): Mutation myAir expects for the component.
+    """
+    await _load(hass, freezer, ("sensor", key))
+    await _call(hass, "set_replacement_interval", key, days=days)
+
+    assert [(name, update["componentUpdates"]) for name, update in myair.updates] == [
+        (operation, [{"componentType": key.rpartition("-")[2], "recurrenceDays": days}])
+    ]
+    assert _sensor(hass, key)[1] == days
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        HttpProcessingError(code=200, message="Variable 'replacedDate' has an invalid value."),
+        {"data": None},
+        {"data": {"updateFlowGenerator": []}},
+    ],
+    ids=["error", "no-data", "unconfirmed"],
+)
+async def test_rejected_update_raises_and_keeps_the_schedule(
+    hass: HomeAssistant,
+    myair: _FakeMyAir,
+    freezer: FrozenDateTimeFactory,
+    failure: Exception | dict[str, Any],
+) -> None:
+    """Report an update myAir rejects or does not confirm, and leave the sensor as it was.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        failure (Exception | dict[str, Any]): myAir's answer to the update.
+    """
+    await _load(hass, freezer, ("sensor", _FILTER), ("button", _FILTER))
+    before = _sensor(hass, _FILTER)
+    myair.failures.append(failure)
+
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(
+            "button", "press", {"entity_id": _entity_id(hass, "button", _FILTER)}, blocking=True
+        )
+    assert err.value.translation_key == "equipment_update_failed"
+    assert _sensor(hass, _FILTER) == before
+
+
+async def test_update_is_sent_again_after_myair_rejects_the_session(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Sign in again and repeat an update that myAir rejected as unauthorized.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    await _load(hass, freezer, ("sensor", _FILTER))
+    myair.failures.append(StaleSessionError("unauthorized"))
+    with patch.object(RESTClient, "connect", return_value="SUCCESS") as connect:
+        await _call(hass, "set_replacement_interval", _FILTER, days=20)
+
+    assert len(myair.updates) == 2
+    assert any(call.kwargs.get("force") for call in connect.await_args_list)
+    assert _sensor(hass, _FILTER)[1] == 20
+
+
+async def test_actions_reject_entities_that_are_not_equipment(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Refuse a myAir sensor that is not equipment, an unknown entity, and an unloaded entry.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    registry = er.async_get(hass)
+    other = next(
+        item.entity_id
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if item.domain == "sensor" and "equipment" not in item.unique_id
+    )
+    for entity_id in (other, "sensor.missing"):
+        with pytest.raises(ServiceValidationError) as err:
+            await hass.services.async_call(
+                DOMAIN,
+                "set_replacement_interval",
+                {"entity_id": entity_id, "days": 20},
+                blocking=True,
+            )
+        assert err.value.translation_key == "equipment_invalid_entity"
+
+    filter_sensor = _entity_id(hass, "sensor", _FILTER)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            DOMAIN,
+            "set_replacement_interval",
+            {"entity_id": filter_sensor, "days": 20},
+            blocking=True,
+        )
+    assert err.value.translation_key == "equipment_entry_unloaded"
+    assert myair.updates == []
+
+
+@pytest.mark.parametrize("days", ["20", 20.0])
+async def test_interval_action_accepts_whole_numbers_in_any_form(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory, days: str | float
+) -> None:
+    """Accept a whole number given as text or a float, with the entity given as a list.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        days (str | float): Day count as a script or the UI may send it.
+    """
+    await _load(hass, freezer)
+    await hass.services.async_call(
+        DOMAIN,
+        "set_replacement_interval",
+        {"entity_id": [_entity_id(hass, "sensor", _FILTER)], "days": days},
+        blocking=True,
+    )
+    assert myair.updates[0][1]["componentUpdates"] == [
+        {"componentType": "filter", "recurrenceDays": 20}
+    ]
+
+
+async def test_action_requests_equipment_that_is_not_loaded(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Request the equipment for an action while no equipment entity keeps it loaded.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.data.equipment == ()
+
+    await _call(hass, "set_replacement_interval", _FILTER, days=20)
+    assert myair.device["filter"].total == 20
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    myair.listed = False
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "set_replacement_interval", _FILTER, days=21)
+    assert err.value.translation_key == "equipment_unknown_component"
+    assert len(myair.updates) == 1
+
+
+async def test_update_is_refused_while_the_cpap_device_is_unverified(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Send nothing while myAir reports a different CPAP device than the entry's.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    with patch.object(
+        RESTClient,
+        "get_user_device_data",
+        return_value=MyAirDevice.from_api({"serialNumber": "OTHER"}),
+    ):
+        await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.data.withheld
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "record_equipment_replacement", _FILTER)
+    assert err.value.translation_key == "equipment_device_unverified"
+    assert myair.updates == []
