@@ -835,7 +835,7 @@ async def test_undefined_index_falls_back_until_the_client_reloads(
         first, fallback, later = (query.split() for query in graphql_server.queries)
         indexes = ["apneaIndex", "hypopneaIndex"]
         assert [name for name in first if name not in indexes] == fallback == later
-        assert set(indexes) <= set(first)
+        assert {"ahi", *indexes} <= set(first)
 
         graphql_server.rejection = None
         (record,) = await graphql_server.client(session).get_sleep_records()

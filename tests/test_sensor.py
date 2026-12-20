@@ -3,6 +3,7 @@
 from typing import Any
 from unittest.mock import AsyncMock
 
+from homeassistant.components.sensor import ATTR_STATE_CLASS, SensorStateClass
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -109,6 +110,28 @@ async def test_sensors_publish_the_latest_sleep_record(
         "usageAverage30": ("0.1", "h"),
         "totalSecondsInApnea": (STATE_UNKNOWN, "s"),
         "nightlyTimeline": ("2024-06-02", None),
+    }
+    # Statistics: exactly the sensors production defines with a measurement state class.
+    measured = {
+        item.unique_id.removeprefix(f"{DOMAIN}_SN123_")
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if (state := hass.states.get(item.entity_id)) is not None
+        and state.attributes.get(ATTR_STATE_CLASS) == SensorStateClass.MEASUREMENT
+    }
+    assert measured == {
+        "ahi",
+        "apneaIndex",
+        "hypopneaIndex",
+        "maskPairCount",
+        "leakPercentile",
+        "sleepScore",
+        "usageScore",
+        "leakScore",
+        "ahiScore",
+        "maskScore",
+        "usage",
+        "usageAverage7",
+        "usageAverage30",
     }
 
     # A night without usage: zero is a value, invalid is unknown, and missing is unavailable.
