@@ -158,19 +158,6 @@ def _import_sensor_statistic(
     )
 
 
-def _enable_usage_averages(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    """Register the disabled-by-default usage averages as enabled before setup.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance with the entity registry.
-        entry (MockConfigEntry): Entry that will own the averages.
-    """
-    for days in (7, 30):
-        er.async_get(hass).async_get_or_create(
-            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage{days}", config_entry=entry
-        )
-
-
 async def _force_poll(hass: HomeAssistant) -> None:
     """Refresh the entry through its public force-poll action and let its tasks finish.
 
@@ -181,14 +168,11 @@ async def _force_poll(hass: HomeAssistant) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
-async def _imported_statistics(
-    hass: HomeAssistant, recorder: Recorder
-) -> dict[str, dict[str, float | None]]:
+async def _imported_statistics(hass: HomeAssistant) -> dict[str, dict[str, float | None]]:
     """Wait for the entry's statistics import and read the rows back from Recorder.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
-        recorder (Recorder): In-memory Recorder holding the imported statistics.
 
     Returns:
         dict[str, dict[str, float | None]]: For each statistic ID, the imported
@@ -247,13 +231,10 @@ async def test_unchanged_refresh_skips_history_save_and_statistics_import(
 
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
-async def test_refresh_imports_statistics_with_ahi_sensor_disabled(
-    recorder_mock: Recorder, hass: HomeAssistant
-) -> None:
+async def test_refresh_imports_statistics_with_ahi_sensor_disabled(hass: HomeAssistant) -> None:
     """Import every nightly statistic for the entry, even when its sensor is disabled.
 
     Args:
-        recorder_mock (Recorder): In-memory Recorder used for imports and reads.
         hass (HomeAssistant): Home Assistant instance running the entry.
     """
     entry = _entry(hass)
@@ -266,7 +247,7 @@ async def test_refresh_imports_statistics_with_ahi_sensor_disabled(
     )
     await _setup(hass, entry)
 
-    assert await _imported_statistics(hass, recorder_mock) == {
+    assert await _imported_statistics(hass) == {
         _USAGE_STAT: {"2026-03-01": 7.0, "2026-03-02": 0.0, "2026-03-03": 2.0},
         _AHI_STAT: {"2026-03-01": 1.0, "2026-03-02": 0.0, "2026-03-03": 1.2},
         _SCORE_STAT: {"2026-03-01": 90.0, "2026-03-02": 0.0, "2026-03-03": 70.0},
@@ -276,12 +257,11 @@ async def test_refresh_imports_statistics_with_ahi_sensor_disabled(
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
 async def test_usage_statistics_count_missing_nights_as_zero(
-    recorder_mock: Recorder, hass: HomeAssistant, records: list[dict[str, Any]]
+    hass: HomeAssistant, records: list[dict[str, Any]]
 ) -> None:
     """Import each night's saved usage, or zero without it, across the 30-day window.
 
     Args:
-        recorder_mock (Recorder): In-memory Recorder used for imports and reads.
         hass (HomeAssistant): Home Assistant instance running the entry.
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
     """
@@ -302,7 +282,7 @@ async def test_usage_statistics_count_missing_nights_as_zero(
 
     # The 30 days ending March 4 start on February 3. Older nights stay empty. March 2 is
     # not in myAir's records, but its saved usage is imported. Only usage is filled.
-    statistics = await _imported_statistics(hass, recorder_mock)
+    statistics = await _imported_statistics(hass)
     usage = statistics[_USAGE_STAT]
     assert {night: hours for night, hours in usage.items() if hours} == {
         "2026-03-01": 7.0,
@@ -320,13 +300,12 @@ async def test_usage_statistics_count_missing_nights_as_zero(
 
     records[1]["totalUsage"] = 360
     await _force_poll(hass)
-    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT]["2026-03-03"] == 6.0
+    assert (await _imported_statistics(hass))[_USAGE_STAT]["2026-03-03"] == 6.0
 
 
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
 async def test_missing_nights_keep_recorder_usage_while_recovery_fails(
-    recorder_mock: Recorder,
     hass: HomeAssistant,
     monkeypatch: pytest.MonkeyPatch,
     records: list[dict[str, Any]],
@@ -334,7 +313,6 @@ async def test_missing_nights_keep_recorder_usage_while_recovery_fails(
     """Fill missing nights only after usage saved in Recorder has been recovered.
 
     Args:
-        recorder_mock (Recorder): In-memory Recorder used for imports and reads.
         hass (HomeAssistant): Home Assistant instance running the entry.
         monkeypatch (pytest.MonkeyPatch): Patch manager for the recovery query.
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
@@ -355,12 +333,12 @@ async def test_missing_nights_keep_recorder_usage_while_recovery_fails(
     entry = _entry(hass)
     await _setup(hass, entry)
     expected = {"2026-03-01": 7.0, "2026-03-02": 5.0, "2026-03-04": 2.0}
-    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == expected
+    assert (await _imported_statistics(hass))[_USAGE_STAT] == expected
 
     # Unchanged records: the first poll's import is already recorded, so recovery must
     # still trigger a new import that fills the window.
     await _force_poll(hass)
-    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == expected | {
+    assert (await _imported_statistics(hass))[_USAGE_STAT] == expected | {
         "2026-03-03": 0.0,
     }
 
@@ -376,12 +354,15 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
     """
     entry = _entry(hass)
-    _enable_usage_averages(hass, entry)
+    # Pre-register the disabled-by-default usage averages so setup keeps them enabled.
+    registry = er.async_get(hass)
+    for days in (7, 30):
+        registry.async_get_or_create(
+            "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage{days}", config_entry=entry
+        )
     records.clear()
     await _setup(hass, entry)
-    average_id = er.async_get(hass).async_get_entity_id(
-        "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage7"
-    )
+    average_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage7")
     assert average_id is not None
     unsaved = hass.states.get(average_id)
     assert unsaved is not None and unsaved.state == STATE_UNAVAILABLE
@@ -398,7 +379,6 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
     ]
     await _force_poll(hass)
 
-    registry = er.async_get(hass)
     averages = {}
     for days in (7, 30):
         entity_id = registry.async_get_entity_id(
@@ -630,19 +610,18 @@ async def test_force_poll_finishing_after_reload_does_not_import(
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
 async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midnight(
-    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
     """Import a night dated tomorrow once it is today, even when myAir sends the same payload.
 
     Args:
-        recorder_mock (Recorder): In-memory Recorder holding the imported statistics.
         hass (HomeAssistant): Home Assistant instance running the entry.
         freezer (FrozenDateTimeFactory): Clock controlling the local date.
     """
     freezer.move_to(datetime.combine(date(2026, 3, 2), time(12), tzinfo=dt_util.DEFAULT_TIME_ZONE))
     entry = _entry(hass)
     await _setup(hass, entry)
-    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == {
+    assert (await _imported_statistics(hass))[_USAGE_STAT] == {
         "2026-03-01": 7.0,
         "2026-03-02": 0.0,
     }
@@ -651,7 +630,7 @@ async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midni
         datetime.combine(date(2026, 3, 3), time(0, 30), tzinfo=dt_util.DEFAULT_TIME_ZONE)
     )
     await _force_poll(hass)
-    assert (await _imported_statistics(hass, recorder_mock))[_USAGE_STAT] == {
+    assert (await _imported_statistics(hass))[_USAGE_STAT] == {
         "2026-03-01": 7.0,
         "2026-03-02": 0.0,
         "2026-03-03": 2.0,
