@@ -6,12 +6,12 @@
 |--------------------------------------------------------- | -------: | -------: | -------: | -------: | ------: | --------: |
 | custom\_components/resmed\_myair/\_\_init\_\_.py         |       82 |        0 |       16 |        1 |     99% | 144-\>151 |
 | custom\_components/resmed\_myair/client/\_\_init\_\_.py  |        0 |        0 |        0 |        0 |    100% |           |
-| custom\_components/resmed\_myair/client/auth.py          |      363 |        0 |      100 |        0 |    100% |           |
+| custom\_components/resmed\_myair/client/auth.py          |      365 |        0 |      102 |        0 |    100% |           |
 | custom\_components/resmed\_myair/client/graphql.py       |       92 |        0 |       28 |        2 |     98% |142-\>151, 154-\>exit |
 | custom\_components/resmed\_myair/client/myair\_client.py |       23 |        0 |        0 |        0 |    100% |           |
 | custom\_components/resmed\_myair/client/regions.py       |       30 |        0 |        4 |        0 |    100% |           |
 | custom\_components/resmed\_myair/client/rest\_client.py  |      128 |        0 |       44 |        0 |    100% |           |
-| custom\_components/resmed\_myair/config\_flow.py         |      259 |        0 |       68 |        0 |    100% |           |
+| custom\_components/resmed\_myair/config\_flow.py         |      268 |        0 |       66 |        0 |    100% |           |
 | custom\_components/resmed\_myair/const.py                |       30 |        0 |        0 |        0 |    100% |           |
 | custom\_components/resmed\_myair/coordinator.py          |      242 |        3 |       76 |        3 |     98% |385, 547, 552 |
 | custom\_components/resmed\_myair/models.py               |      146 |        0 |       40 |        0 |    100% |           |
@@ -19,7 +19,7 @@
 | custom\_components/resmed\_myair/redaction.py            |       17 |        0 |       10 |        0 |    100% |           |
 | custom\_components/resmed\_myair/sensor.py               |      176 |        0 |       30 |        1 |     99% | 241-\>243 |
 | custom\_components/resmed\_myair/services.py             |       32 |        0 |        8 |        0 |    100% |           |
-| **TOTAL**                                                | **1775** |   **11** |  **478** |   **12** | **99%** |           |
+| **TOTAL**                                                | **1786** |   **11** |  **478** |   **12** | **99%** |           |
 
 
 ## Setup coverage badge
