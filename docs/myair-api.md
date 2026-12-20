@@ -6,24 +6,24 @@ This maintainer reference records a live integration smoke test, two Firefox cap
 
 | Observed in | URL |
 | --- | --- |
-| Integration configuration for North America and Australia | `https://graphql.myair-prd.dht.live/graphql` |
+| Integration configuration for Americas and Asia-Pacific | `https://graphql.myair-prd.dht.live/graphql` |
 | Integration configuration for Europe | `https://graphql.hyperdrive.resmed.eu/graphql` |
 | Signed-in Firefox web client and observed iOS connection | `https://graphql.prd.hyperdrive.myair.resmed.com/graphql` |
 
-The Firefox host returned HTTP 200 for all five captured operations. An authenticated comparison also ran `GetDailyTherapyData` and `GetTrends` on both the configured North American host and the Firefox host with identical variables. Both hosts returned HTTP 200, no GraphQL errors, and identical `data` for each operation. The comparison covered one North American account. Europe was outside that test.
+The Firefox host returned HTTP 200 for all five captured operations. An authenticated comparison also ran `GetDailyTherapyData` and `GetTrends` on both the configured `NA` host and the Firefox host with identical variables. Both hosts returned HTTP 200, no GraphQL errors, and identical `data` for each operation. The comparison covered one US account. Europe was outside that test.
 
 ### Identity and assets
 
 | Route | OAuth redirect URL configured in the integration | OpenID issuer configured in the integration |
 | --- | --- | --- |
-| North America and Australia (`NA`) | `https://myair.resmed.com` | `https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297` |
+| Americas and Asia-Pacific (`NA`) | `https://myair.resmed.com` | `https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297` |
 | Europe (`EU`) | `https://myair.resmed.eu` | `https://id.resmed.eu/oauth2/aus2uznux2sYKTsEg417` |
 
 Public OpenID discovery returned HTTP 200 for both configured issuers and for these additional issuer URLs on the Android app's production identity host. Authentication through the alternate host was outside the test.
 
-- [North America discovery](https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
+- [`NA` route discovery](https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
 - [Europe discovery](https://id.resmed.eu/oauth2/aus2uznux2sYKTsEg417/.well-known/openid-configuration)
-- [Alternate North American issuer discovery](https://id.resmed.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
+- [Alternate `NA` issuer discovery](https://id.resmed.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
 - [Alternate host's organization-level issuer discovery](https://id.resmed.com/.well-known/openid-configuration)
 
 The configured and alternate custom issuers advertised `/v1/authorize`, `/v1/token`, `/v1/userinfo`, `/v1/introspect`, and `/v1/keys` below the issuer URL. The organization-level issuer advertised the corresponding paths under `/oauth2/v1/`.
@@ -38,14 +38,34 @@ The [region configuration](../custom_components/resmed_myair/client/regions.py) 
 
 ### Additional markets
 
-The integration's [setup form](../custom_components/resmed_myair/config_flow.py) exposes North America and Australia, and Europe with email MFA. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) distinguish availability of the web and mobile clients.
+The integration's [setup form](../custom_components/resmed_myair/config_flow.py) offers two regions: Americas and Asia-Pacific, and Europe with email MFA. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) distinguish availability of the web and mobile clients.
 
-| Markets outside the integration's documented coverage | Evidence and current limits |
+The separate [myAir Asia app](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) (`com.resmed.myair.apac`) serves Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, and Vietnam. It uses the `NA` route's servers, as described in [myAir Asia](#myair-asia).
+
+The global `com.resmed.myair` app's country list covers Argentina, Australia, Brazil, Canada, Chile, Colombia, Mexico, New Zealand, and the United States, and no Asian market. Both apps load that list from the same `https://assets.prd.hyperdrive.myair.resmed.com/v2/metadata.json`. The global app also names `com.resmed.myair.canada` and `com.resmed.myair.latam` packages, but Google Play returned HTTP 404 for both on December 20, 2026.
+
+| Markets | Setup option | Evidence |
+| --- | --- | --- |
+| United States | Americas and Asia-Pacific (`NA`) | The live smoke test and authenticated comparisons in this reference used one US account. |
+| Canada | Americas and Asia-Pacific (`NA`) | No user report found. In the global app, Canada stayed in that app. A placeholder registration reached `https://rest.prd.hyperdrive.myair.resmed.com/V2/Patient/PatientRegistration` (HTTP 200), and a placeholder sign-in sent `https://id.resmed.com/api/v1/authn` (HTTP 401). |
+| Australia | Americas and Asia-Pacific (`NA`) | User reports only. [Issue #62](https://github.com/prestomation/resmed_myair_sensors/issues/62) (2024) reported an Australian account working through the US sign-in. [Issue #12](https://github.com/prestomation/resmed_myair_sensors/issues/12) (2022), an Australian sign-in failure, was closed as completed. |
+| Hong Kong, India, Indonesia, Japan, Malaysia, Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam | Americas and Asia-Pacific (`NA`) | A Singapore account signed in through the myAir Asia app and the integration's smoke test. Placeholder sign-ins for India and Taiwan reached the same identity host. See [myAir Asia](#myair-asia). |
+| Argentina, Brazil, Chile, Colombia, Mexico, New Zealand | Americas and Asia-Pacific (`NA`) | No user report found. They appear in the global app's country list with the US and Australia, and the global app's only non-European production identity environment is the `NA` route's. |
+| Austria, Belgium, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Iceland, Ireland, Italy, Luxembourg, Malta, Netherlands, Norway, Poland, Portugal, South Africa, Spain, Sweden, Switzerland, United Kingdom | Europe (`EU`) | User reports from EU accounts, without the country stated. [Issue #170](https://github.com/prestomation/resmed_myair_sensors/issues/170) (2026) described an EU account receiving data. [Issue #25](https://github.com/prestomation/resmed_myair_sensors/issues/25), an EU sign-in failure, was closed as completed. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) list these countries in its Europe group. |
+
+### myAir Asia
+
+The checks below ran on December 20, 2026. They used the Android package `com.resmed.myair.apac` 5.7.0.0.744-apac and one account registered through it for Singapore, with no machine assigned. Google Play offered the package only to a Google account created from a Singapore network location. Its signing certificate matches the global `com.resmed.myair` package.
+
+| Item | Evidence |
 | --- | --- |
-| New Zealand, Argentina, Brazil, Chile, Colombia, Mexico | ResMed groups these with Australia and the US for web and mobile app availability. No account from these markets was authenticated in this investigation. |
-| Indonesia, Japan, Taiwan, Thailand, Vietnam | ResMed lists both web and app availability. ResMed Japan's [myAir page](https://www.resmed.jp/product/myair) links to the global web country selector. The Android APK inspected here was the global `com.resmed.myair` package. |
-| Hong Kong, India, Malaysia, Philippines, Singapore, South Korea | ResMed lists these markets for the mobile app. The separate [myAir Asia package](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) is `com.resmed.myair.apac`. Its identity host, MFA flow, GraphQL URL, and field availability remain unverified. A user in India reported mobile access and no web access in [issue #70](https://github.com/prestomation/resmed_myair_sensors/issues/70). |
-| South Africa | ResMed lists web and app availability in its Europe group. The integration's Europe route was outside this investigation's live tests. |
+| Package contents | The 58 GraphQL documents in the APAC package match those in the global package 5.7.0.0.744, ignoring whitespace. Both packages carry the same Okta environment table and asset hosts. The `PRODUCTION` environment is `https://id.resmed.com/` with the `NA` route's authorization server and client IDs. The APAC package uses a separate Firebase project, `myair-asia-prod`. |
+| Requests made by the app | Firebase Performance logged each request URL and status code from the app during registration, sign-in, and browsing. The app fetched `https://assets.prd.hyperdrive.myair.resmed.com/v2/metadata.json` (HTTP 200) and registered through `https://rest.prd.hyperdrive.myair.resmed.com/V2/Patient/PatientRegistration` (HTTP 200). Sign-in used `https://id.resmed.com/api/v1/authn` (HTTP 200), then `/oauth2/aus4ccsxvnidQgLmA297/v1/authorize` (HTTP 302) and `/v1/token` (HTTP 200). No MFA factor verification request appeared between them. Six GraphQL requests went to `https://graphql.prd.hyperdrive.myair.resmed.com/graphql` and returned HTTP 200. The log records no operation names or response bodies. |
+| Country selection | The app's country list loaded flags for Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, and Vietnam. After India or Taiwan was selected, the app fetched only the same `metadata.json`. Registration with placeholder details for each country reached `V2/Patient/PatientRegistration` on the same REST host (HTTP 200), followed by the activation-email screen. Sign-in with placeholder credentials for each country sent `https://id.resmed.com/api/v1/authn` and received HTTP 401. |
+| Integration smoke test | The smoke test ran with the APAC account on the integration's `NA` route. It authenticated without an MFA challenge and exchanged the session for tokens. The first GraphQL query returned `badRequest: equipmentNotAssigned`, which the client raises as `IncompleteAccountError`. That error reports the account's missing machine, not an authentication failure. |
+| Other APAC identity hosts | `id-apac.resmed.com` is an Okta custom domain for a separate `resmed-ext-apac` organization, and `id-ps-apac.resmed.com` is an Okta preview domain for `resmed-stg-apac`. Both served [organization-level discovery](https://id-apac.resmed.com/.well-known/openid-configuration). Neither appears in the APAC package's configuration or in the app's logged requests. |
+
+The Singapore account authenticated through the same identity host, authorization server, client ID, and GraphQL host as the US account. India and Taiwan used the same configuration, registration, and identity hosts. The other eight markets in the app's list were not selected. The app ships one production configuration, so they are expected to use the same hosts, and accounts from all eleven markets to work with the `NA` route. Sleep Record and device fields for an APAC account with a machine remain unverified, as does MFA after a correct password outside Singapore.
 
 ## Nightly sleep records and scores
 
