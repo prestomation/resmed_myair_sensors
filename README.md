@@ -33,6 +33,18 @@ You can also graph each night's usage, AHI, apnea and hypopnea indexes, mask on/
 
   * Add the ResMed integration using the standard integration UI in Home Assistant
 
+## Choosing your myAir region
+
+When you add the integration, pick the myAir Region for the country your myAir account was created in:
+
+| Your myAir account | myAir Region to choose |
+| --- | --- |
+| North America or Australia | North America and Australia |
+| Asia, including accounts from the myAir Asia app: Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, and Vietnam | North America and Australia |
+| Europe | Europe (Email MFA) |
+
+Asian accounts use the same ResMed servers as North American and Australian accounts. Sign-in was tested with a Singapore account that had no CPAP machine. If you use the integration with an Asian account and a CPAP machine, please [open an issue](https://github.com/prestomation/resmed_myair_sensors/issues) to report whether your sensors work.
+
 ## Sensors
 
 1. CPAP AHI Events Per Hour
@@ -103,8 +115,6 @@ Each ResMed myAir entry is tied to the serial number of the CPAP device it was s
 ## Known Issues
 
 This integration was reversed engineered from the myAir website. There are no guarantees that this will continue to work, as this is up to the whims of ResMed. Please DO NOT rely on this for any health-related matters.
-
-This integration currently only connects to accounts from North America, Europe, and Australia. If you are in Asia and have access to the ResMed myAir website in your country (<https://myair.resmed.com>), please open an issue and offer yourself as a test subject.
 
 ## Manual live smoke test
 
