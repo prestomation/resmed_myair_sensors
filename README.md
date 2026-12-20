@@ -17,9 +17,9 @@
 | custom\_components/resmed\_myair/models.py               |      146 |        0 |       40 |        0 |    100% |           |
 | custom\_components/resmed\_myair/recorder.py             |      155 |        8 |       54 |        5 |     94% |172, 376, 507, 510-513, 532 |
 | custom\_components/resmed\_myair/redaction.py            |       17 |        0 |       10 |        0 |    100% |           |
-| custom\_components/resmed\_myair/sensor.py               |      188 |        0 |       30 |        1 |     99% | 238-\>240 |
+| custom\_components/resmed\_myair/sensor.py               |      176 |        0 |       30 |        1 |     99% | 241-\>243 |
 | custom\_components/resmed\_myair/services.py             |       32 |        0 |        8 |        0 |    100% |           |
-| **TOTAL**                                                | **1787** |   **11** |  **478** |   **12** | **99%** |           |
+| **TOTAL**                                                | **1775** |   **11** |  **478** |   **12** | **99%** |           |
 
 
 ## Setup coverage badge
