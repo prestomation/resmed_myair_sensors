@@ -143,7 +143,7 @@ async def test_async_import_historical_statistics_skips_without_recorder(
     recorder.async_import_historical_statistics(
         hass,
         [MyAirSleepRecord.from_api({"startDate": "2026-03-01", "sleepScore": 90})],
-        "resmed_myair:sn123_sleepscore",
+        "resmed_myair:sn123_cpap_total_myair_score",
         recorder.HistoricalStatisticDescription(
             name="CPAP Score",
             unit_of_measurement=None,
@@ -171,8 +171,8 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         timezone (str): Home Assistant timezone for imported Sleep Record dates.
     """
     serial = "SN123"
-    usage_stat = "resmed_myair:sn123_usage"
-    ahi_stat = "resmed_myair:sn123_ahi"
+    usage_stat = "resmed_myair:sn123_cpap_usage"
+    ahi_stat = "resmed_myair:sn123_cpap_ahi_events_per_hour"
     usage_description = recorder.HISTORICAL_STATISTICS["usage"]
     ahi_description = recorder.HISTORICAL_STATISTICS["ahi"]
 
@@ -232,10 +232,10 @@ async def test_async_import_historical_statistics_revises_existing_nights(
 
 
 @pytest.mark.asyncio
-async def test_mask_statistics_have_descriptive_ids_and_recover(
+async def test_statistics_are_named_like_their_sensors_and_recover(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Save mask leak and on/off count under clear IDs and recover them as myAir fields.
+    """Save statistics under sensor-style IDs and recover them as myAir fields.
 
     Args:
         recorder_mock (Recorder): In-memory Recorder used for reads and writes.
@@ -245,6 +245,7 @@ async def test_mask_statistics_have_descriptive_ids_and_recover(
         "startDate": dt_util.now().date().isoformat(),
         "leakPercentile": 5.5,
         "maskPairCount": 2,
+        "sleepScore": 90,
     }
     recorder.async_import_sleep_record_statistics(hass, "SN123", [MyAirSleepRecord.from_api(night)])
     await async_wait_recording_done(hass)
@@ -253,7 +254,8 @@ async def test_mask_statistics_have_descriptive_ids_and_recover(
         statistic["statistic_id"]: statistic["name"]
         for statistic in await async_list_statistic_ids(hass)
     } == {
-        "resmed_myair:sn123_mask_leak": "CPAP Mask Leak",
-        "resmed_myair:sn123_mask_on_off_count": "CPAP Mask On/Off Count",
+        "resmed_myair:sn123_cpap_mask_leak": "CPAP Mask Leak",
+        "resmed_myair:sn123_cpap_mask_on_off": "CPAP Mask On/Off",
+        "resmed_myair:sn123_cpap_total_myair_score": "CPAP Total myAir Score",
     }
     assert await recorder.async_get_sleep_history_from_recorder(hass, "SN123") == [night]

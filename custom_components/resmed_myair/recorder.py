@@ -96,16 +96,8 @@ _STATISTIC_OPTIONS: Mapping[str, tuple[str | None, int | None]] = {
     "sleepScore": (None, None),
 }
 
-# Statistic ID endings for fields whose myAir name misdescribes or obscures the value;
-# myAir reports leakPercentile in L/min. Other statistics use the sensor key.
-_STATISTIC_ID_KEYS: Mapping[str, str] = {
-    "leakPercentile": "mask_leak",
-    "maskPairCount": "mask_on_off_count",
-}
-# Statistic names that say more than the sensor name.
-_STATISTIC_NAMES: Mapping[str, str] = {"maskPairCount": "CPAP Mask On/Off Count"}
-
-# Nightly statistics imported for every entry, keyed by sensor key.
+# Nightly statistics imported for every entry, keyed by sensor key. Each name matches
+# its sensor, and the statistic ID is built from it, so renaming one changes its ID.
 HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
     USAGE_KEY: HistoricalStatisticDescription(
         name="CPAP Usage",
@@ -116,7 +108,7 @@ HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
     ),
     **{
         description.key: HistoricalStatisticDescription(
-            name=_STATISTIC_NAMES.get(description.key, name),
+            name=name,
             unit_of_measurement=description.native_unit_of_measurement,
             value_fn=_record_number(description.key),
             unit_class=_STATISTIC_OPTIONS[description.key][0],
@@ -194,19 +186,21 @@ def usage_window_records(sleep_history: Sequence[Mapping[str, Any]]) -> list[MyA
 
 def historical_statistic_id(
     serial_number: str,
-    sensor_key: str,
+    name: str,
 ) -> str:
     """Build the recorder statistic ID for a sensor historical import.
 
+    The part after the serial matches the sensor's default entity ID, such as
+    ``cpap_mask_leak``.
+
     Args:
         serial_number (str): Flow generator serial number used in entity unique IDs.
-        sensor_key (str): Sensor key or synthetic sensor key.
+        name (str): Statistic name, which is also the sensor name.
 
     Returns:
         str: Fully-qualified recorder statistic ID.
     """
-    id_key = _STATISTIC_ID_KEYS.get(sensor_key, sensor_key)
-    return f"{DOMAIN}:{slugify(f'{serial_number}_{id_key}')}"
+    return f"{DOMAIN}:{slugify(f'{serial_number}_{name}')}"
 
 
 def usage_minutes_to_hours(usage_minutes: int) -> float:
@@ -314,11 +308,11 @@ def async_import_sleep_record_statistics(
         sleep_records (Sequence[MyAirSleepRecord]): Sleep Records from the latest
             refresh.
     """
-    for sensor_key, statistic_desc in HISTORICAL_STATISTICS.items():
+    for statistic_desc in HISTORICAL_STATISTICS.values():
         async_import_historical_statistics(
             hass,
             sleep_records,
-            historical_statistic_id(serial_number, sensor_key),
+            historical_statistic_id(serial_number, statistic_desc.name),
             statistic_desc,
         )
 
@@ -355,8 +349,8 @@ async def async_get_sleep_history_from_recorder(
         return []
 
     statistic_ids = {
-        sensor_key: historical_statistic_id(serial_number, sensor_key)
-        for sensor_key in HISTORICAL_STATISTICS
+        sensor_key: historical_statistic_id(serial_number, statistic_desc.name)
+        for sensor_key, statistic_desc in HISTORICAL_STATISTICS.items()
     }
     start_time = dt_util.now() - timedelta(days=MAX_HISTORY_DAYS)
     try:

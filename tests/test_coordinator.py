@@ -126,7 +126,7 @@ async def test_recorder_recovery_error_is_retried_at_next_refresh(
     executor = AsyncMock(
         side_effect=[
             SQLAlchemyError("Recorder unavailable"),
-            {"resmed_myair:sn123_usage": recovered_rows},
+            {"resmed_myair:sn123_cpap_usage": recovered_rows},
         ]
     )
     hass.data[DATA_INSTANCE] = SimpleNamespace(async_add_executor_job=executor)
