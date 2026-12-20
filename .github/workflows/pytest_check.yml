@@ -18,11 +18,13 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      # Keep both check names on skipped pull requests by gating the steps.
+      # Keep both check names on skipped pull requests by gating the steps. Dependabot
+      # pull requests run the tests so dependency updates are tested before merging.
       RUN_TESTS: >-
-        ${{ !(github.event_name == 'pull_request' &&
-          (contains(github.event.pull_request.labels.*.name, 'dependencies') ||
-          github.event.pull_request.user.type == 'Bot')) }}
+        ${{ github.event_name != 'pull_request' ||
+          github.event.pull_request.user.login == 'dependabot[bot]' ||
+          !(contains(github.event.pull_request.labels.*.name, 'dependencies') ||
+          github.event.pull_request.user.type == 'Bot') }}
     strategy:
       fail-fast: false
       matrix:
@@ -103,7 +105,8 @@ jobs:
       - name: Generate coverage comment data
         if: >-
           env.RUN_TESTS == 'true' &&
-          matrix.ha-version == 'current' && github.event_name == 'pull_request'
+          matrix.ha-version == 'current' && github.event_name == 'pull_request' &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
         id: coverage_comment
         uses: py-cov-action/python-coverage-comment-action@v4.7
         with:
