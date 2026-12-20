@@ -406,6 +406,19 @@ async def test_is_email_verified(myair: _MyAir, client: RESTClient, verified: bo
     assert await client.is_email_verified() is verified
 
 
+async def test_is_email_verified_rejects_empty_reply(myair: _MyAir, client: RESTClient) -> None:
+    """Report an empty email-check reply as a parsing error, which config flows handle.
+
+    Args:
+        myair (_MyAir): Scripted myAir endpoints.
+        client (RESTClient): Client under test.
+    """
+    myair.replies["userinfo"] = None
+
+    with pytest.raises(ParsingError):
+        await client.is_email_verified()
+
+
 _UNAUTHORIZED = {"errorInfo": {"errorType": "unauthorized", "errorCode": "401"}}
 
 

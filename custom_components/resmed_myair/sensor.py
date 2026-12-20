@@ -155,7 +155,6 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
         self.coordinator: MyAirDataUpdateCoordinator = coordinator
         self.entity_description: SensorEntityDescription = sensor_desc
         self._attr_name: str = friendly_name
-        self._available: bool = False
 
         data = _coordinator_data(coordinator)
         serial = data.serial
@@ -185,12 +184,16 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
 
     @property
     def available(self) -> bool:
-        """Return whether the latest coordinator payload contained this sensor's data.
+        """Return whether the latest refresh supplied data for the Configured CPAP Device.
+
+        Data missing from a successful refresh leaves the sensor available with an
+        unknown value.
 
         Returns:
-            bool: ``True`` when the latest refresh supplied a usable value.
+            bool: ``False`` after a failed refresh or while the coordinator withholds
+                data that it cannot attribute to the Configured CPAP Device.
         """
-        return self._available
+        return super().available and not _coordinator_data(self.coordinator).withheld
 
     async def async_added_to_hass(self) -> None:
         """Publish an initial state from already-fetched coordinator data."""
@@ -244,7 +247,6 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
         """Publish state only from data attributed to the Configured CPAP Device."""
         data = _coordinator_data(self.coordinator)
         if data.withheld:
-            self._available = False
             self._attr_native_value = None
         else:
             self._update_from_data(data)
@@ -252,7 +254,7 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
 
     @abstractmethod
     def _update_from_data(self, data: MyAirCoordinatorData) -> None:
-        """Set this sensor's value and availability from an attributed snapshot.
+        """Set this sensor's value from an attributed snapshot, or ``None`` when missing.
 
         Args:
             data (MyAirCoordinatorData): Snapshot for the Configured CPAP Device.
@@ -285,7 +287,6 @@ class MyAirTimeInApnea(MyAirBaseSensor):
         Args:
             data (MyAirCoordinatorData): Snapshot for the Configured CPAP Device.
         """
-        self._available = self.coordinator.last_update_success
         timeline = data.nightly_timeline
         self._attr_native_value = timeline.total_seconds_in_apnea if timeline else None
 
@@ -323,7 +324,6 @@ class MyAirNightlyTimeline(MyAirBaseSensor):
         current_date = latest.start_date if latest else None
         timeline = data.nightly_timeline
         attributes = timeline.as_dict() if timeline is not None else None
-        self._available = self.coordinator.last_update_success and current_date is not None
         self._attr_native_value = current_date
         self._attr_extra_state_attributes = attributes or {}
 
@@ -351,8 +351,8 @@ class MyAirRawSensor(MyAirBaseSensor):
         """Read this sensor's key from its payload model.
 
         Subclasses select the source payload with ``_sensor_payload`` and configure
-        source-specific log text; this class owns raw-key presence checks,
-        date/timestamp conversion, and availability.
+        source-specific log text; this class owns raw-key presence checks
+        and date/timestamp conversion.
 
         Args:
             data (MyAirCoordinatorData): Snapshot for the Configured CPAP Device.
@@ -361,19 +361,16 @@ class MyAirRawSensor(MyAirBaseSensor):
         if payload is None:
             _LOGGER.error(self._missing_source_log)
             value: Any | None = None
-            self._available = False
         elif self.sensor_key not in payload.raw:
             log_missing = (
                 _LOGGER.debug if self.sensor_key in SLEEP_RECORD_INDEX_FIELDS else _LOGGER.error
             )
             log_missing("Unable to parse %s. %s", self._parse_error_source, self.sensor_key)
             value = None
-            self._available = False
         else:
             value = _parse_native_value(
                 payload.native_value(self.sensor_key), self.entity_description
             )
-            self._available = True
 
         self._attr_native_value = value
 
@@ -470,14 +467,12 @@ class MyAirUsageSensor(MyAirBaseSensor):
         if latest_record is None:
             _LOGGER.error("Sleep record data missing from coordinator data")
             value: float | None = None
-            self._available = False
         else:
             value = (
                 None
                 if latest_record.total_usage_minutes is None
                 else usage_minutes_to_hours(latest_record.total_usage_minutes)
             )
-            self._available = value is not None
             if value is None:
                 _LOGGER.error("Unable to parse Usage. totalUsage")
 
@@ -530,7 +525,6 @@ class MyAirUsageAverageSensor(MyAirBaseSensor):
         history = self.coordinator.sleep_history
         if not history:
             self._attr_native_value = None
-            self._available = False
             return
 
         # Saved history is chronological and its dates are ISO strings.
@@ -543,7 +537,6 @@ class MyAirUsageAverageSensor(MyAirBaseSensor):
             if record["startDate"] >= first_day and record.get("totalUsage") is not None
         )
         self._attr_native_value = round(total_hours / self._days, 2)
-        self._available = True
 
 
 class MyAirMostRecentSleepDate(MyAirBaseSensor):
@@ -576,6 +569,5 @@ class MyAirMostRecentSleepDate(MyAirBaseSensor):
         """
         value: date | None = data.most_recent_sleep_date
         self._attr_native_value = value
-        self._available = value is not None
         if value is None:
             _LOGGER.error("Sleep record data missing from coordinator data")

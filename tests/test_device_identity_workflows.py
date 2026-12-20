@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import ATTR_CONFIG_ENTRY_ID, STATE_UNAVAILABLE
+from homeassistant.const import ATTR_CONFIG_ENTRY_ID, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
@@ -274,7 +274,7 @@ async def test_missing_device_payload_keeps_sleep_sensors_on_the_configured_seri
     await _setup(hass, entry)
 
     assert _state(hass, entry, "ahi") == "0.6"
-    assert _state(hass, entry, "lastSleepDataReportTime") == STATE_UNAVAILABLE
+    assert _state(hass, entry, "lastSleepDataReportTime") == STATE_UNKNOWN
     sensors = _sensors(hass, entry)
     assert all(f"_{_ORIGINAL}_" in unique_id for unique_id in sensors)
     usage = hass.states.get(sensors[f"{DOMAIN}_{_ORIGINAL}_usage"])

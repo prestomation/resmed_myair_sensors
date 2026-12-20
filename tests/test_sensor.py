@@ -4,7 +4,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from homeassistant.components.sensor import ATTR_STATE_CLASS, SensorStateClass
-from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 import pytest
@@ -134,7 +134,7 @@ async def test_sensors_publish_the_latest_sleep_record(
         "usageAverage30",
     }
 
-    # A night without usage: zero is a value, invalid is unknown, and missing is unavailable.
+    # A night without usage: zero is a value; null, invalid, and missing are unknown.
     report(
         {
             "startDate": "2024-06-03",
@@ -159,13 +159,11 @@ async def test_sensors_publish_the_latest_sleep_record(
         "0",
         "0",
     ]
-    assert {states[key] for key in ("maskPairCount", "hypopneaIndex", "ahiScore", "maskScore")} == {
-        STATE_UNKNOWN
-    }
-    assert {states[key] for key in ("leakScore", "sleepScore")} == {STATE_UNAVAILABLE}
+    unknown = ("maskPairCount", "hypopneaIndex", "ahiScore", "maskScore", "leakScore", "sleepScore")
+    assert {states[key] for key in unknown} == {STATE_UNKNOWN}
 
     for usage, state in (
-        ({}, STATE_UNAVAILABLE),
+        ({}, STATE_UNKNOWN),
         ({"totalUsage": 10}, "0.17"),
         ({"totalUsage": -10}, "0.0"),
     ):
@@ -177,5 +175,5 @@ async def test_sensors_publish_the_latest_sleep_record(
     await entry.runtime_data.async_refresh()
     states = {key: state for key, (state, _) in _states(hass, entry).items()}
     assert {states[key] for key in ("ahi", "usage", "startDate", "mostRecentSleepDate")} == {
-        STATE_UNAVAILABLE
+        STATE_UNKNOWN
     }

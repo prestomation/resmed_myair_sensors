@@ -85,7 +85,9 @@ def myair() -> Iterator[SimpleNamespace]:
             RESTClient, "verify_mfa_and_get_access_token", return_value=AUTHN_SUCCESS
         ) as verify_mfa,
         patch.object(RESTClient, "get_user_device_data", return_value=device) as get_device,
-        patch.object(RESTClient, "is_email_verified", return_value=True) as is_email_verified,
+        patch.object(
+            RESTClient, "is_email_verified", autospec=True, return_value=True
+        ) as is_email_verified,
         patch.object(RESTClient, "device_token", "new-token"),
         patch("custom_components.resmed_myair.async_setup_entry", return_value=True) as setup_entry,
     ):
@@ -329,64 +331,90 @@ async def test_login_request_errors_keep_form_open(
     assert (result["step_id"], result["errors"]) == ("user", {"base": "authentication_error"})
 
 
+@login_or_mfa
 @every_source
-async def test_incomplete_account_aborts_at_login(
-    hass: HomeAssistant, myair: SimpleNamespace, source: str
+async def test_incomplete_account_names_unverified_email(
+    hass: HomeAssistant, myair: SimpleNamespace, source: str, mfa: bool
 ) -> None:
-    """Abort when myAir reports unfinished account setup.
+    """Tell the user to verify their email when that is why the account is incomplete.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the flow.
         myair (SimpleNamespace): Simulated myAir account.
         source (str): Flow source submitting the login.
+        mfa (bool): Whether myAir asks for an MFA code.
     """
     myair.get_device.side_effect = IncompleteAccountError("onboarding")
+    myair.is_email_verified.return_value = False
 
-    result = await _submit(hass, myair, source)
+    result = await _submit(hass, myair, source, mfa=mfa)
 
-    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "incomplete_account")
+    assert (result["type"], result["reason"]) == (
+        FlowResultType.ABORT,
+        "incomplete_account_verify_email",
+    )
 
 
 @pytest.mark.parametrize(
-    ("source", "email_check", "reason"),
+    "email_check",
     [
-        (SOURCE_USER, [False], "incomplete_account_verify_email"),
-        (SOURCE_REAUTH, [False], "incomplete_account_verify_email"),
-        (SOURCE_RECONFIGURE, [False], "incomplete_account_verify_email"),
-        (SOURCE_USER, [True], "incomplete_account"),
-        (SOURCE_USER, ParsingError("unreadable"), "incomplete_account"),
-        (SOURCE_USER, ClientError("transport failure"), "incomplete_account"),
-        (SOURCE_USER, TimeoutError("timed out"), "incomplete_account"),
+        [True],
+        ParsingError("unreadable"),
+        ClientError("transport failure"),
+        TimeoutError("timed out"),
     ],
-    ids=[
-        "user-unverified",
-        "reauth-unverified",
-        "reconfigure-unverified",
-        "verified",
-        "unreadable-check",
-        "failed-check",
-        "timed-out-check",
-    ],
+    ids=["verified", "unreadable-check", "failed-check", "timed-out-check"],
 )
-async def test_incomplete_account_after_mfa_checks_email_verification(
-    hass: HomeAssistant,
-    myair: SimpleNamespace,
-    source: str,
-    email_check: list[bool] | Exception,
-    reason: str,
+@login_or_mfa
+async def test_incomplete_account_without_unverified_email(
+    hass: HomeAssistant, myair: SimpleNamespace, mfa: bool, email_check: list[bool] | Exception
 ) -> None:
-    """Name an unverified email address as the reason only when myAir confirms it.
+    """Report only unfinished setup unless myAir confirms the email is unverified.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the flow.
         myair (SimpleNamespace): Simulated myAir account.
-        source (str): Flow source submitting the MFA code.
+        mfa (bool): Whether myAir asks for an MFA code.
         email_check (list[bool] | Exception): Outcome of the email-verification request.
-        reason (str): Expected abort reason.
     """
     myair.get_device.side_effect = IncompleteAccountError("onboarding")
     myair.is_email_verified.side_effect = email_check
 
-    result = await _submit(hass, myair, source, mfa=True)
+    result = await _submit(hass, myair, SOURCE_USER, mfa=mfa)
 
-    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, reason)
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "incomplete_account")
+    myair.is_email_verified.assert_awaited_once()
+
+
+@every_source
+async def test_incomplete_account_after_retry_checks_the_current_login(
+    hass: HomeAssistant, myair: SimpleNamespace, source: str
+) -> None:
+    """Check the email of the account that just logged in, not an earlier attempt's.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        source (str): Flow source submitting the logins.
+    """
+    # A device without a serial number returns the first login to its form.
+    myair.get_device.side_effect = [
+        MyAirDevice.from_api({}),
+        IncompleteAccountError("onboarding"),
+    ]
+    myair.is_email_verified.return_value = False
+    form = await _submit(hass, myair, source)
+    assert form["errors"] == {"base": "authentication_error"}
+    credentials = {CONF_USER_NAME: "other@example.com", CONF_PASSWORD: "other-password"}
+    if source != SOURCE_REAUTH:
+        credentials[CONF_REGION] = REGION_EU
+
+    result = await hass.config_entries.flow.async_configure(form["flow_id"], credentials)
+
+    assert (result["type"], result["reason"]) == (
+        FlowResultType.ABORT,
+        "incomplete_account_verify_email",
+    )
+    client = myair.connect.await_args.args[0]
+    assert client._config.username == "other@example.com"
+    myair.is_email_verified.assert_awaited_once_with(client)

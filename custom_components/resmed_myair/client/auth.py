@@ -456,6 +456,9 @@ class MyAirAuthSession:
 
         Returns:
             bool: ``True`` when Okta reports the email address has been verified.
+
+        Raises:
+            ParsingError: When Okta returns no userinfo object, such as an empty response.
         """
         userinfo_url: str = self._region_config.userinfo_url
         headers: dict[str, Any] = {
@@ -473,7 +476,9 @@ class MyAirAuthSession:
             allow_redirects=False,
         ) as userinfo_res:
             _LOGGER.debug("[is_email_verified] userinfo_res: %s", userinfo_res)
-            userinfo_dict: MutableMapping[str, Any] = await userinfo_res.json()
+            userinfo_dict: Any = await userinfo_res.json()
+            if not isinstance(userinfo_dict, MutableMapping):
+                raise ParsingError("Userinfo response is not an object")
             _LOGGER.debug("[is_email_verified] introspect_dict: %s", redact_dict(userinfo_dict))
             await self.resmed_response_error_check("userinfo_query", userinfo_res, userinfo_dict)
         if userinfo_dict.get("email_verified") is True:

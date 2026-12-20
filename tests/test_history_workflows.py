@@ -19,7 +19,7 @@ from homeassistant.components.recorder.statistics import (
     validate_statistics,
 )
 from homeassistant.components.recorder.tasks import StatisticsTask
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -365,7 +365,7 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
     average_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_usageAverage7")
     assert average_id is not None
     unsaved = hass.states.get(average_id)
-    assert unsaved is not None and unsaved.state == STATE_UNAVAILABLE
+    assert unsaved is not None and unsaved.state == STATE_UNKNOWN
 
     # Saved by this refresh; myAir no longer returns the night at the next one.
     records.append({"startDate": "2026-02-20", "totalUsage": 480})
