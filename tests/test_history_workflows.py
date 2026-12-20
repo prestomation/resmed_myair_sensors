@@ -46,6 +46,8 @@ _SERIAL = "SN123"
 _USAGE_STAT = "resmed_myair:sn123_cpap_usage"
 _AHI_STAT = "resmed_myair:sn123_cpap_ahi_events_per_hour"
 _SCORE_STAT = "resmed_myair:sn123_cpap_total_myair_score"
+_APNEA_INDEX_STAT = "resmed_myair:sn123_cpap_apnea_index"
+_USAGE_SCORE_STAT = "resmed_myair:sn123_cpap_myair_usage_hours_score"
 
 
 @pytest.fixture
@@ -185,7 +187,7 @@ async def _imported_statistics(hass: HomeAssistant) -> dict[str, dict[str, float
         hass,
         datetime.combine(date(2026, 2, 1), time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE),
         None,
-        {_USAGE_STAT, _AHI_STAT, _SCORE_STAT},
+        {_USAGE_STAT, _AHI_STAT, _SCORE_STAT, _APNEA_INDEX_STAT, _USAGE_SCORE_STAT},
         "hour",
         None,
         {"mean"},
@@ -231,12 +233,18 @@ async def test_unchanged_refresh_skips_history_save_and_statistics_import(
 
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
-async def test_refresh_imports_statistics_with_ahi_sensor_disabled(hass: HomeAssistant) -> None:
+async def test_refresh_imports_statistics_with_ahi_sensor_disabled(
+    hass: HomeAssistant, records: list[dict[str, Any]]
+) -> None:
     """Import every nightly statistic for the entry, even when its sensor is disabled.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
+        records (list[dict[str, Any]]): Sleep Records myAir returns.
     """
+    records[0] |= {"apneaIndex": 0.4, "usageScore": 70}
+    records[1] |= {"apneaIndex": 0.0, "usageScore": 0}
+    records[2] |= {"apneaIndex": -1, "usageScore": None}
     entry = _entry(hass)
     er.async_get(hass).async_get_or_create(
         "sensor",
@@ -251,6 +259,8 @@ async def test_refresh_imports_statistics_with_ahi_sensor_disabled(hass: HomeAss
         _USAGE_STAT: {"2026-03-01": 7.0, "2026-03-02": 0.0, "2026-03-03": 2.0},
         _AHI_STAT: {"2026-03-01": 1.0, "2026-03-02": 0.0, "2026-03-03": 1.2},
         _SCORE_STAT: {"2026-03-01": 90.0, "2026-03-02": 0.0, "2026-03-03": 70.0},
+        _APNEA_INDEX_STAT: {"2026-03-01": 0.4, "2026-03-02": 0.0},
+        _USAGE_SCORE_STAT: {"2026-03-01": 70.0, "2026-03-02": 0.0},
     }
 
 

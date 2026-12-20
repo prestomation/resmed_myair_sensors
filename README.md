@@ -17,7 +17,7 @@ This integration creates sensors from your myAir CPAP data like AHI Events/hr, U
 
 By the nature of CPAP data, sensors will only update once per day (assuming your CPAP is used every day). For this reason, the integration only polls every 30 minutes. A service exists for each config that will force update if you want to automate the sync after you wake up.
 
-You can also graph each night's usage, AHI, mask on/off count, mask leak, and myAir score. See [Nightly graphs](#nightly-graphs).
+You can also graph each night's usage, AHI, apnea and hypopnea indexes, mask on/off count, mask leak, and myAir scores. See [Nightly graphs](#nightly-graphs).
 
 ## Installation via HACS
 
@@ -75,7 +75,7 @@ Each event contains a myAir `type` and a timezone-aware `timestamp`. It can also
 
 ## Nightly graphs
 
-The integration saves each night's usage, AHI, mask on/off count, mask leak, and myAir score to Home Assistant's long-term statistics, under the date myAir assigned to it. If myAir later revises a recent night, the graph updates too.
+The integration saves each night's usage, AHI, apnea and hypopnea indexes (when myAir supplies them), mask on/off count, mask leak, and total and component myAir scores to Home Assistant's long-term statistics, under the date myAir assigned to it. You can graph a value even if its sensor is disabled. If myAir later revises a recent night, the graph updates too.
 
 To graph them:
 
