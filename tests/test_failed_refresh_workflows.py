@@ -18,15 +18,9 @@ from custom_components.resmed_myair.client.myair_client import (
     ServiceUnavailableError,
 )
 from custom_components.resmed_myair.client.rest_client import RESTClient
-from custom_components.resmed_myair.const import (
-    CONF_PASSWORD,
-    CONF_REGION,
-    CONF_USER_NAME,
-    DOMAIN,
-    REGION_NA,
-)
+from custom_components.resmed_myair.const import DOMAIN
 from custom_components.resmed_myair.models import MyAirDevice, MyAirSleepRecord
-from tests.common import MockConfigEntry
+from tests.common import MockConfigEntry, myair_entry
 
 _DATE = "2026-01-08"
 _DEVICE = MyAirDevice.from_api(
@@ -53,13 +47,7 @@ _TIMELINE = {
 }
 
 
-@pytest.fixture(autouse=True)
-def configure_hass(enable_custom_integrations: None) -> None:
-    """Use the real Home Assistant config-entry manager and registries.
-
-    Args:
-        enable_custom_integrations (None): Allow loading the custom component.
-    """
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 async def _load_every_sensor(hass: HomeAssistant) -> MockConfigEntry:
@@ -71,12 +59,7 @@ async def _load_every_sensor(hass: HomeAssistant) -> MockConfigEntry:
     Returns:
         MockConfigEntry: Loaded entry.
     """
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={CONF_USER_NAME: "test@example.com", CONF_PASSWORD: "dummy", CONF_REGION: REGION_NA},
-        unique_id="SN123",
-        version=2,
-    )
+    entry = myair_entry()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()

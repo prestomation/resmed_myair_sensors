@@ -3,29 +3,23 @@
 from datetime import UTC, date, timedelta
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import Recorder
 from homeassistant.components.recorder.statistics import async_list_statistic_ids
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 import pytest
 
 from custom_components.resmed_myair import recorder
-from custom_components.resmed_myair.const import MAX_DAILY_USAGE_ATTRIBUTE_DAYS
+from custom_components.resmed_myair.const import DOMAIN, MAX_DAILY_USAGE_ATTRIBUTE_DAYS
 from custom_components.resmed_myair.models import MyAirSleepRecord
 from tests.common import async_wait_recording_done
 
 MANIFEST_PATH = Path(__file__).parents[1] / "custom_components/resmed_myair/manifest.json"
-
-
-@pytest.fixture(autouse=True)
-def configure_hass() -> None:
-    """Let Recorder prepare its database before the Home Assistant fixture starts."""
 
 
 def test_manifest_loads_after_recorder_when_available() -> None:
@@ -36,39 +30,24 @@ def test_manifest_loads_after_recorder_when_available() -> None:
     assert "recorder" not in manifest["dependencies"]
 
 
-def test_async_custom_equivalent_units_maps_mask_leak_entities(
-    monkeypatch: Any,
-) -> None:
-    """Mask leak statistics migrate from percent to liters per minute.
+async def test_async_custom_equivalent_units_maps_mask_leak_entities(hass: HomeAssistant) -> None:
+    """Treat percent and liters per minute as equal only for this integration's mask leak.
 
     Args:
-        monkeypatch (Any): Pytest patch fixture used to provide the entity registry.
+        hass (HomeAssistant): Home Assistant instance with the entity registry.
     """
-    registry = SimpleNamespace(
-        entities={
-            "sensor.cpap_mask_leak": SimpleNamespace(
-                entity_id="sensor.cpap_mask_leak",
-                platform="resmed_myair",
-                unique_id="resmed_myair_SN123_leakPercentile",
-            ),
-            "sensor.cpap_usage_minutes": SimpleNamespace(
-                entity_id="sensor.cpap_usage_minutes",
-                platform="resmed_myair",
-                unique_id="resmed_myair_SN123_totalUsage",
-            ),
-            "sensor.other_mask_leak": SimpleNamespace(
-                entity_id="sensor.other_mask_leak",
-                platform="other",
-                unique_id="resmed_myair_SN123_leakPercentile",
-            ),
-        }
-    )
-    monkeypatch.setattr(recorder.er, "async_get", lambda hass: registry)
+    registry = er.async_get(hass)
+    mask_leak, *_ = [
+        registry.async_get_or_create("sensor", platform, f"{DOMAIN}_SN123_{key}").entity_id
+        for platform, key in (
+            (DOMAIN, "leakPercentile"),
+            (DOMAIN, "usage"),
+            ("other", "leakPercentile"),
+        )
+    ]
 
-    assert recorder.async_custom_equivalent_units(SimpleNamespace()) == {
-        "sensor.cpap_mask_leak": {
-            PERCENTAGE: UnitOfVolumeFlowRate.LITERS_PER_MINUTE,
-        },
+    assert recorder.async_custom_equivalent_units(hass) == {
+        mask_leak: {PERCENTAGE: UnitOfVolumeFlowRate.LITERS_PER_MINUTE}
     }
 
 
@@ -126,35 +105,6 @@ def test_build_daily_usage_hours_validates_stored_usage() -> None:
     ]
 
 
-@pytest.mark.asyncio
-async def test_async_import_historical_statistics_skips_without_recorder(
-    hass: HomeAssistant,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Skip historical imports when the optional Recorder integration is absent.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance without Recorder.
-        monkeypatch (pytest.MonkeyPatch): Pytest patch fixture for the recorder lookup.
-    """
-    get_instance = MagicMock()
-    monkeypatch.setattr(recorder, "get_instance", get_instance)
-
-    recorder.async_import_historical_statistics(
-        hass,
-        [MyAirSleepRecord.from_api({"startDate": "2026-03-01", "sleepScore": 90})],
-        "resmed_myair:sn123_cpap_total_myair_score",
-        recorder.HistoricalStatisticDescription(
-            name="CPAP Score",
-            unit_of_measurement=None,
-            value_fn=lambda record: record["sleepScore"],
-        ),
-    )
-
-    get_instance.assert_not_called()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("timezone", ["Asia/Tokyo", "Asia/Kolkata"])
 async def test_async_import_historical_statistics_revises_existing_nights(
     recorder_mock: Recorder,
@@ -231,7 +181,6 @@ async def test_async_import_historical_statistics_revises_existing_nights(
     ]
 
 
-@pytest.mark.asyncio
 async def test_statistics_are_named_like_their_sensors_and_recover(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:

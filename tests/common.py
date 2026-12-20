@@ -1,16 +1,10 @@
-"""Home Assistant compatibility helpers shared across the test suite.
+"""Home Assistant test helpers shared across the test suite.
 
 ``pytest-homeassistant`` covers Home Assistant 2026.11 and later. Older supported
 versions are only covered by its predecessor,
 ``pytest-homeassistant-custom-component``. Import plugin helpers from here so the
 same tests run against either package.
 """
-
-from types import SimpleNamespace
-from typing import Any, cast
-
-from homeassistant.helpers import typing as ha_typing
-from homeassistant.helpers.device_registry import DeviceInfo
 
 try:
     from pytest_homeassistant.common import MockConfigEntry
@@ -21,28 +15,32 @@ except ModuleNotFoundError:
         async_wait_recording_done,
     )
 
-__all__ = ["UNSET", "MockConfigEntry", "async_wait_recording_done", "entity_device_info"]
+from custom_components.resmed_myair.const import (
+    CONF_PASSWORD,
+    CONF_REGION,
+    CONF_USER_NAME,
+    DOMAIN,
+    REGION_NA,
+)
 
-# The value of a device info field that is not set. Home Assistant 2026.12 renamed
-# ``UNDEFINED`` to ``Undefined`` and deprecated the old name.
-UNSET: Any = ha_typing.Undefined if hasattr(ha_typing, "Undefined") else ha_typing.UNDEFINED
+__all__ = ["MockConfigEntry", "async_wait_recording_done", "myair_entry"]
 
 
-def entity_device_info(device_info: DeviceInfo | None) -> DeviceInfo:
-    """Return an entity's device info with its fields readable as attributes.
-
-    Home Assistant 2026.11 made ``DeviceInfo`` a dataclass, and 2026.12 deprecated
-    dict-style access to it. Earlier supported releases define it as a ``TypedDict``,
-    which this adapts. Remove that branch once ``hacs.json`` requires 2026.11.
+def myair_entry(
+    unique_id: str | None = "SN123", username: str = "test@example.com"
+) -> MockConfigEntry:
+    """Build a North American myAir entry saved before the usage-sensor migration.
 
     Args:
-        device_info (DeviceInfo | None): Device info returned by an entity.
+        unique_id (str | None): Configured CPAP Device serial, or ``None`` for a legacy entry.
+        username (str): myAir account username.
 
     Returns:
-        DeviceInfo: The device info, where fields that are not set read as ``UNSET``.
+        MockConfigEntry: Entry that is not yet added to Home Assistant.
     """
-    assert device_info is not None
-    if isinstance(device_info, dict):
-        fields = dict.fromkeys(DeviceInfo.__annotations__, UNSET) | device_info
-        return cast("DeviceInfo", SimpleNamespace(**fields))
-    return device_info
+    return MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_USER_NAME: username, CONF_PASSWORD: "password", CONF_REGION: REGION_NA},
+        unique_id=unique_id,
+        version=2,
+    )

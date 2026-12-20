@@ -1,1531 +1,420 @@
-"""Config-flow tests that protect setup, MFA, and reauth state transitions."""
+"""Config-flow tests run through Home Assistant's flow manager with real entries."""
 
+from collections.abc import Iterator
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE, UnknownEntry
+from aiohttp import ClientError
+from aiohttp.http_exceptions import HttpProcessingError
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+    ConfigFlowResult,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 import pytest
 
-from custom_components.resmed_myair import config_flow
+from custom_components.resmed_myair.client.myair_client import (
+    AuthenticationError,
+    IncompleteAccountError,
+    MyAirConfig,
+    ParsingError,
+    ServiceUnavailableError,
+)
 from custom_components.resmed_myair.client.rest_client import RESTClient
-from custom_components.resmed_myair.config_flow import (
+from custom_components.resmed_myair.const import (
+    AUTH_NEEDS_MFA,
     AUTHN_SUCCESS,
     CONF_DEVICE_TOKEN,
     CONF_PASSWORD,
     CONF_REGION,
     CONF_USER_NAME,
     CONF_VERIFICATION_CODE,
+    DOMAIN,
     REGION_EU,
     REGION_NA,
-    AuthenticationError,
-    HttpProcessingError,
-    IncompleteAccountError,
-    MyAirConfigFlow,
-    ParsingError,
-    ServiceUnavailableError,
-    get_device,
-    get_mfa_device,
 )
 from custom_components.resmed_myair.models import MyAirDevice
 from tests.common import MockConfigEntry
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-TRANSLATION_LANGUAGES = ("de", "en", "es", "fr")
-CONFIG_FLOW_ABORT_REASONS = (
-    "already_configured",
-    "incomplete_account",
-    "incomplete_account_verify_email",
-    "reauth_successful",
-    "reconfigure_successful",
-    "wrong_account",
-)
+TRANSLATIONS_PATH = Path(__file__).parents[1] / "custom_components/resmed_myair/translations"
+_LOGIN_STEPS = {
+    SOURCE_USER: "user",
+    SOURCE_REAUTH: "reauth_confirm",
+    SOURCE_RECONFIGURE: "reconfigure",
+}
+_MFA_STEPS = {
+    SOURCE_USER: "verify_mfa",
+    SOURCE_REAUTH: "reauth_verify_mfa",
+    SOURCE_RECONFIGURE: "reconfigure_verify_mfa",
+}
+_STORED_DATA = {
+    CONF_USER_NAME: "old@example.com",
+    CONF_PASSWORD: "old-password",
+    CONF_REGION: REGION_NA,
+    CONF_DEVICE_TOKEN: "old-token",
+}
+
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
+every_source = pytest.mark.parametrize("source", list(_LOGIN_STEPS))
+update_sources = pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
+login_or_mfa = pytest.mark.parametrize("mfa", [False, True], ids=["login", "mfa"])
 
 
 @pytest.fixture
-def flow(hass: MagicMock) -> MyAirConfigFlow:
-    """Return a configured `MyAirConfigFlow` bound to the test Home Assistant.
+def myair() -> Iterator[SimpleNamespace]:
+    """Simulate a myAir account that accepts every login, and entry setup.
 
-    Args:
-        hass (MagicMock): Home Assistant double used as the flow's runtime.
-
-    Returns:
-        MyAirConfigFlow: Flow with the Home Assistant instance and empty context attached.
+    Yields:
+        SimpleNamespace: Mocks for each client method and for entry setup.
     """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    flow.context = {}
-    return flow
-
-
-def _credential_data(
-    username: str,
-    password: str,
-    region: str,
-    device_token: str | None = None,
-) -> dict[str, str]:
-    """Return config-entry credential data for tests.
-
-    Args:
-        username (str): myAir account username stored in the entry.
-        password (str): myAir account password stored in the entry.
-        region (str): myAir region code stored in the entry.
-        device_token (str | None): Optional remembered-device token to include.
-
-    Returns:
-        dict[str, str]: Credential data shaped like a config-entry payload.
-    """
-    data = {
-        CONF_USER_NAME: username,
-        CONF_PASSWORD: password,
-        CONF_REGION: region,
-    }
-    if device_token is not None:
-        data[CONF_DEVICE_TOKEN] = device_token
-    return data
-
-
-def _reconfigure_entry(
-    unique_id: str | None = "SN123",
-    *,
-    entry_id: str = "mock_entry_id",
-    title: str = "ResMed-CPAP",
-    username: str = "old@example.com",
-) -> MockConfigEntry:
-    """Return a config entry shaped for reconfigure flow tests.
-
-    Args:
-        unique_id (str | None): Existing config-entry unique ID, or `None` for legacy entries.
-        entry_id (str): Config-entry ID to expose through flow context.
-        title (str): Config-entry title shown by the test entry.
-        username (str): Stored myAir account username.
-
-    Returns:
-        MockConfigEntry: Config entry with myAir credential data.
-    """
-    return MockConfigEntry(
-        domain="resmed_myair",
-        title=title,
-        data=_credential_data(username, "old-password", REGION_NA, "old-token"),
-        entry_id=entry_id,
-        unique_id=unique_id,
-        version=2,
+    device = MyAirDevice.from_api(
+        {
+            "serialNumber": "SN123",
+            "fgDeviceManufacturerName": "ResMed",
+            "localizedName": "Bedroom CPAP",
+        }
     )
+    with (
+        patch.object(RESTClient, "connect", autospec=True, return_value=AUTHN_SUCCESS) as connect,
+        patch.object(
+            RESTClient, "verify_mfa_and_get_access_token", return_value=AUTHN_SUCCESS
+        ) as verify_mfa,
+        patch.object(RESTClient, "get_user_device_data", return_value=device) as get_device,
+        patch.object(
+            RESTClient, "is_email_verified", autospec=True, return_value=True
+        ) as is_email_verified,
+        patch.object(RESTClient, "device_token", "new-token"),
+        patch("custom_components.resmed_myair.async_setup_entry", return_value=True) as setup_entry,
+    ):
+        yield SimpleNamespace(
+            connect=connect,
+            verify_mfa=verify_mfa,
+            get_device=get_device,
+            is_email_verified=is_email_verified,
+            setup_entry=setup_entry,
+        )
 
 
-def _prepare_reconfigure_flow(
-    flow: MyAirConfigFlow,
-    config_entry: MockConfigEntry,
-    myair_client: MagicMock,
-    *,
-    existing_unique_id_entry: MockConfigEntry | None = None,
-    flow_data: dict[str, str] | None = None,
-) -> None:
-    """Wire a config flow to an entry for reconfigure tests.
+def _add_entry(hass: HomeAssistant, unique_id: str | None = "SN123") -> MockConfigEntry:
+    """Add an existing myAir entry to Home Assistant.
 
     Args:
-        flow (MyAirConfigFlow): Config flow under test.
-        config_entry (MockConfigEntry): Entry returned by Home Assistant's known-entry lookup.
-        myair_client (MagicMock): REST client double held by the flow.
-        existing_unique_id_entry (MockConfigEntry | None): Optional entry returned for duplicate
-            unique ID lookup.
-        flow_data (dict[str, str] | None): Optional transient flow data to preload.
+        hass (HomeAssistant): Home Assistant instance that owns the entry.
+        unique_id (str | None): Configured serial, or ``None`` for a legacy entry.
+
+    Returns:
+        MockConfigEntry: Entry that reauth or reconfigure can update.
     """
-    flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": config_entry.entry_id}
-    flow._client = myair_client
-    flow.hass.config_entries.async_get_known_entry = MagicMock(return_value=config_entry)
-    flow.hass.config_entries.async_entry_for_domain_unique_id = MagicMock(
-        return_value=existing_unique_id_entry
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=_STORED_DATA, unique_id=unique_id, version=2, minor_version=2
     )
-    flow.hass.config_entries.async_schedule_reload = MagicMock()
-    if flow_data is not None:
-        flow._data = flow_data
+    entry.add_to_hass(hass)
+    return entry
 
 
-@pytest.mark.parametrize("language", TRANSLATION_LANGUAGES)
+async def _submit(
+    hass: HomeAssistant,
+    myair: SimpleNamespace,
+    source: str,
+    entry: MockConfigEntry | None = None,
+    *,
+    mfa: bool = False,
+) -> ConfigFlowResult:
+    """Start a flow and submit new credentials, then the MFA code when required.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        source (str): Flow source: user, reauth, or reconfigure.
+        entry (MockConfigEntry | None): Entry being updated; added when not given.
+        mfa (bool): Whether myAir asks for an MFA code after the login.
+
+    Returns:
+        ConfigFlowResult: Result of the last submitted form.
+    """
+    flows = hass.config_entries.flow
+    credentials = {CONF_USER_NAME: "new@example.com", CONF_PASSWORD: "new-password"}
+    if source != SOURCE_REAUTH:
+        credentials[CONF_REGION] = REGION_EU
+    if source == SOURCE_USER:
+        form = await flows.async_init(DOMAIN, context={"source": source})
+    else:
+        entry = entry or _add_entry(hass)
+        start = entry.start_reauth_flow if source == SOURCE_REAUTH else entry.start_reconfigure_flow
+        form = await start(hass)
+    assert (form["step_id"], form["errors"]) == (_LOGIN_STEPS[source], {})
+
+    if mfa:
+        myair.connect.return_value = AUTH_NEEDS_MFA
+    result = await flows.async_configure(form["flow_id"], credentials)
+    if mfa:
+        assert (result["step_id"], result["errors"]) == (_MFA_STEPS[source], {})
+        result = await flows.async_configure(form["flow_id"], {CONF_VERIFICATION_CODE: "123456"})
+        myair.verify_mfa.assert_awaited_once_with("123456")
+    await hass.async_block_till_done()
+    return result
+
+
+@pytest.mark.parametrize("language", ["de", "en", "es", "fr"])
 def test_config_flow_abort_reasons_have_translations(language: str) -> None:
-    """Verify every supported abort reason is translated for the selected language.
+    """Translate every reason a flow can abort with.
 
     Args:
-        language (str): Translation language code selected by the parameterized case.
+        language (str): Translation language code.
     """
-    translation_path = (
-        REPO_ROOT / "custom_components/resmed_myair/translations" / f"{language}.json"
-    )
-    abort_translations = json.loads(translation_path.read_text())["config"]["abort"]
+    translations = json.loads((TRANSLATIONS_PATH / f"{language}.json").read_text())
 
-    for reason in CONFIG_FLOW_ABORT_REASONS:
-        assert abort_translations[reason]
+    for reason in (
+        "already_configured",
+        "incomplete_account",
+        "incomplete_account_verify_email",
+        "reauth_successful",
+        "reconfigure_successful",
+        "wrong_account",
+    ):
+        assert translations["config"]["abort"][reason]
 
 
-@pytest.mark.asyncio
-async def test_async_step_user_success(
-    flow: MyAirConfigFlow, myair_client: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify a successful user step creates an entry with the discovered device.
+@login_or_mfa
+async def test_setup_creates_entry(hass: HomeAssistant, myair: SimpleNamespace, mfa: bool) -> None:
+    """Create an entry for the account's device without storing the MFA code.
 
     Args:
-        flow (MyAirConfigFlow): Config flow receiving the successful credentials.
-        myair_client (MagicMock): Client returned after successful device discovery.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the device lookup helper.
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        mfa (bool): Whether myAir asks for an MFA code.
     """
-    user_input: dict[str, str] = {
-        CONF_USER_NAME: "user",
-        CONF_PASSWORD: "pass",
-        CONF_REGION: REGION_NA,
+    result = await _submit(hass, myair, SOURCE_USER, mfa=mfa)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    assert (entry.title, entry.unique_id) == ("ResMed-Bedroom CPAP", "SN123")
+    assert entry.data == {
+        CONF_USER_NAME: "new@example.com",
+        CONF_PASSWORD: "new-password",
+        CONF_REGION: REGION_EU,
+        CONF_DEVICE_TOKEN: "new-token",
     }
-    device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN123",
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "CPAP",
-        }
-    )
-    monkeypatch.setattr(
-        config_flow,
-        "get_device",
-        AsyncMock(return_value=(AUTHN_SUCCESS, device, myair_client)),
-    )
-    flow.hass.config_entries.async_entry_for_domain_unique_id = MagicMock(return_value=None)
-    result = await flow.async_step_user(user_input)
-    assert result["type"] == "create_entry"
-    assert "ResMed-CPAP" in result["title"]
-    assert result["data"][CONF_USER_NAME] == "user"
+    # The initial login may trigger an MFA email; later refreshes may not.
+    assert myair.connect.call_args.kwargs == {"initial": True}
 
 
-@pytest.mark.asyncio
-async def test_async_step_user_auth_error(
-    flow: MyAirConfigFlow, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("unique_id", ["SN123", None], ids=["same-device", "legacy-entry"])
+@login_or_mfa
+@update_sources
+async def test_update_saves_credentials_and_reloads(
+    hass: HomeAssistant,
+    myair: SimpleNamespace,
+    source: str,
+    mfa: bool,
+    unique_id: str | None,
 ) -> None:
-    """Verify authentication failures keep the user step on the form with an error.
+    """Save new credentials, fill in a legacy entry's serial, and reload the entry.
 
     Args:
-        flow (MyAirConfigFlow): Config flow receiving invalid credentials.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the failing device lookup helper.
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        source (str): Flow source updating the entry.
+        mfa (bool): Whether myAir asks for an MFA code.
+        unique_id (str | None): Serial stored before the update.
     """
-    user_input: dict[str, str] = {
-        CONF_USER_NAME: "user",
-        CONF_PASSWORD: "badpass",
-        CONF_REGION: REGION_NA,
+    entry = _add_entry(hass, unique_id)
+
+    result = await _submit(hass, myair, source, entry, mfa=mfa)
+
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, f"{source}_successful")
+    region = REGION_NA if source == SOURCE_REAUTH else REGION_EU
+    assert entry.unique_id == "SN123"
+    assert entry.data == {
+        CONF_USER_NAME: "new@example.com",
+        CONF_PASSWORD: "new-password",
+        CONF_REGION: region,
+        CONF_DEVICE_TOKEN: "new-token",
     }
-    monkeypatch.setattr(
-        config_flow,
-        "get_device",
-        AsyncMock(side_effect=AuthenticationError("fail")),
-    )
-    result = await flow.async_step_user(user_input)
-
-    assert result["type"] == "form"
-    assert result["errors"]["base"] == "authentication_error"
+    # The remembered token is sent with the new credentials to avoid another MFA prompt.
+    client = myair.connect.call_args.args[0]
+    assert client._config == MyAirConfig("new@example.com", "new-password", region, "old-token")
+    myair.setup_entry.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("is_restclient", [True, False])
-async def test_async_step_verify_mfa_error(
-    flow: MyAirConfigFlow,
-    myair_client: RESTClient,
-    monkeypatch: pytest.MonkeyPatch,
-    is_restclient: bool,
+@login_or_mfa
+@update_sources
+async def test_update_rejects_another_device(
+    hass: HomeAssistant, myair: SimpleNamespace, source: str, mfa: bool
 ) -> None:
-    """Verify MFA failures map to the correct form error for each client type.
+    """Leave the entry unchanged when the account reports a different device.
 
     Args:
-        flow (MyAirConfigFlow): Config flow handling the MFA submission.
-        myair_client (RESTClient): Real-client-shaped double for the REST branch case.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the failing MFA helper.
-        is_restclient (bool): Whether this parameter case supplies a `RESTClient` instance.
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        source (str): Flow source updating the entry.
+        mfa (bool): Whether myAir asks for an MFA code.
     """
-    flow._client = myair_client if is_restclient else MagicMock()
-    flow._data = {CONF_USER_NAME: "user"}
-    user_input: dict[str, str] = {CONF_VERIFICATION_CODE: "bad"}
-    monkeypatch.setattr(
-        config_flow,
-        "get_mfa_device",
-        AsyncMock(side_effect=AuthenticationError("fail")),
-    )
-    result = await flow.async_step_verify_mfa(user_input)
-    assert result["type"] == "form"
-    assert "errors" in result
-    # RESTClient path should set a specific 'base' error; non-RESTClient may only return a generic errors dict
-    if is_restclient:
-        assert result["errors"].get("base") == "mfa_error"
-        assert result["step_id"] == "verify_mfa"
+    entry = _add_entry(hass, "SN999")
+
+    result = await _submit(hass, myair, source, entry, mfa=mfa)
+
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "wrong_account")
+    assert (entry.unique_id, entry.data) == ("SN999", _STORED_DATA)
+    myair.setup_entry.assert_not_awaited()
+
+
+async def test_reconfigure_legacy_entry_rejects_serial_of_another_entry(
+    hass: HomeAssistant, myair: SimpleNamespace
+) -> None:
+    """Keep a legacy entry unchanged when its device already has its own entry.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+    """
+    _add_entry(hass)
+    legacy = _add_entry(hass, unique_id=None)
+
+    result = await _submit(hass, myair, SOURCE_RECONFIGURE, legacy)
+
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "already_configured")
+    assert (legacy.unique_id, legacy.data) == (None, _STORED_DATA)
+
+
+@pytest.mark.parametrize("missing_serial", [False, True], ids=["rejected", "missing-serial"])
+@login_or_mfa
+@every_source
+async def test_failed_login_keeps_form_open(
+    hass: HomeAssistant, myair: SimpleNamespace, source: str, mfa: bool, missing_serial: bool
+) -> None:
+    """Show the active form again when a login fails or returns no device serial.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        source (str): Flow source submitting the login.
+        mfa (bool): Whether the failure follows the MFA code instead of the password.
+        missing_serial (bool): Whether the login succeeds but the device has no serial.
+    """
+    if missing_serial:
+        myair.get_device.return_value = MyAirDevice.from_api({"localizedName": "CPAP"})
     else:
-        assert "base" not in result["errors"]
-        assert result["step_id"] == "verify_mfa"
+        (myair.verify_mfa if mfa else myair.connect).side_effect = AuthenticationError("rejected")
+
+    result = await _submit(hass, myair, source, mfa=mfa)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == (_MFA_STEPS if mfa else _LOGIN_STEPS)[source]
+    assert result["errors"] == {"base": "mfa_error" if mfa else "authentication_error"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("step_name", "pre_setup", "expected_step_id", "source"),
+    "error",
+    [ParsingError("unreadable"), HttpProcessingError(), ServiceUnavailableError("maintenance")],
+    ids=lambda error: type(error).__name__,
+)
+async def test_login_request_errors_keep_form_open(
+    hass: HomeAssistant, myair: SimpleNamespace, error: Exception
+) -> None:
+    """Let the user retry after myAir fails to answer the login.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        error (Exception): Failure raised by the myAir client.
+    """
+    myair.connect.side_effect = error
+
+    result = await _submit(hass, myair, SOURCE_USER)
+
+    assert (result["step_id"], result["errors"]) == ("user", {"base": "authentication_error"})
+
+
+@login_or_mfa
+@every_source
+async def test_incomplete_account_names_unverified_email(
+    hass: HomeAssistant, myair: SimpleNamespace, source: str, mfa: bool
+) -> None:
+    """Tell the user to verify their email when that is why the account is incomplete.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        source (str): Flow source submitting the login.
+        mfa (bool): Whether myAir asks for an MFA code.
+    """
+    myair.get_device.side_effect = IncompleteAccountError("onboarding")
+    myair.is_email_verified.return_value = False
+
+    result = await _submit(hass, myair, source, mfa=mfa)
+
+    assert (result["type"], result["reason"]) == (
+        FlowResultType.ABORT,
+        "incomplete_account_verify_email",
+    )
+
+
+@pytest.mark.parametrize(
+    "email_check",
     [
-        ("async_step_user", False, "user", None),
-        ("async_step_verify_mfa", True, "verify_mfa", None),
-        ("async_step_reauth_confirm", True, "reauth_confirm", None),
-        ("async_step_reauth_verify_mfa", True, "reauth_verify_mfa", None),
-        ("async_step_reconfigure", False, "reconfigure", SOURCE_RECONFIGURE),
-        ("async_step_reconfigure", True, "reconfigure", SOURCE_RECONFIGURE),
-        ("async_step_reconfigure_verify_mfa", True, "reconfigure_verify_mfa", SOURCE_RECONFIGURE),
+        [True],
+        ParsingError("unreadable"),
+        ClientError("transport failure"),
+        TimeoutError("timed out"),
     ],
+    ids=["verified", "unreadable-check", "failed-check", "timed-out-check"],
 )
-async def test_async_step_forms_display_parametrized(
-    flow: MyAirConfigFlow,
-    step_name: str,
-    pre_setup: bool,
-    expected_step_id: str,
-    source: str | None,
-    myair_client: MagicMock,
-    config_entry: MockConfigEntry,
+@login_or_mfa
+async def test_incomplete_account_without_unverified_email(
+    hass: HomeAssistant, myair: SimpleNamespace, mfa: bool, email_check: list[bool] | Exception
 ) -> None:
-    """Verify each selected user or MFA step renders its form without input.
+    """Report only unfinished setup unless myAir confirms the email is unverified.
 
     Args:
-        flow (MyAirConfigFlow): Config flow whose selected step is exercised.
-        step_name (str): Config-flow method name used by this parameter case.
-        pre_setup (bool): Whether this case preloads client and credential state.
-        expected_step_id (str): Form step ID expected for the selected method.
-        source (str | None): Optional flow source, set for reconfigure cases.
-        myair_client (MagicMock): Client used when the case requires preloaded state.
-        config_entry (MockConfigEntry): Existing entry used by reconfigure cases.
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        mfa (bool): Whether myAir asks for an MFA code.
+        email_check (list[bool] | Exception): Outcome of the email-verification request.
     """
-    if source == SOURCE_RECONFIGURE:
-        flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": config_entry.entry_id}
-        flow.hass.config_entries.async_get_known_entry = MagicMock(return_value=config_entry)
-    if pre_setup:
-        flow._client = myair_client
-        flow._data = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass"}
+    myair.get_device.side_effect = IncompleteAccountError("onboarding")
+    myair.is_email_verified.side_effect = email_check
 
-    result = await getattr(flow, step_name)()
-    assert result["type"] == "form"
-    assert result["step_id"] == expected_step_id
-    assert "errors" in result
+    result = await _submit(hass, myair, SOURCE_USER, mfa=mfa)
+
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "incomplete_account")
+    myair.is_email_verified.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_config_flow_private_auth_helpers_handle_missing_state(
-    flow: MyAirConfigFlow,
+@every_source
+async def test_incomplete_account_after_retry_checks_the_current_login(
+    hass: HomeAssistant, myair: SimpleNamespace, source: str
 ) -> None:
-    """Verify auth helpers handle missing transient client state safely.
+    """Check the email of the account that just logged in, not an earlier attempt's.
 
     Args:
-        flow (MyAirConfigFlow): Flow whose empty client and data state is exercised.
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        source (str): Flow source submitting the logins.
     """
-    flow._client = None
-    flow._data = {}
+    # A device without a serial number returns the first login to its form.
+    myair.get_device.side_effect = [
+        MyAirDevice.from_api({}),
+        IncompleteAccountError("onboarding"),
+    ]
+    myair.is_email_verified.return_value = False
+    form = await _submit(hass, myair, source)
+    assert form["errors"] == {"base": "authentication_error"}
+    credentials = {CONF_USER_NAME: "other@example.com", CONF_PASSWORD: "other-password"}
+    if source != SOURCE_REAUTH:
+        credentials[CONF_REGION] = REGION_EU
 
-    with pytest.raises(AuthenticationError):
-        await flow._async_verify_mfa_and_get_device()
+    result = await hass.config_entries.flow.async_configure(form["flow_id"], credentials)
 
-    flow._store_device_token()
-
-    assert CONF_DEVICE_TOKEN not in flow._data
-
-
-@pytest.mark.asyncio
-async def test_async_step_reauth_success(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify successful reauth updates stored credentials and completes.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reauthentication.
-        myair_client (MagicMock): Authenticated client carrying the replacement token.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for successful device lookup.
-    """
-    config_entry = MockConfigEntry(
-        domain="resmed_myair",
-        title="ResMed-CPAP",
-        data={CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA},
-        entry_id="mock_entry_id",
-        unique_id="SN123",
-        version=2,
+    assert (result["type"], result["reason"]) == (
+        FlowResultType.ABORT,
+        "incomplete_account_verify_email",
     )
-    flow._data = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA}
-    device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN123",
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "CPAP",
-        }
-    )
-    flow._entry = config_entry
-    monkeypatch.setattr(
-        config_flow,
-        "get_device",
-        AsyncMock(return_value=(AUTHN_SUCCESS, device, myair_client)),
-    )
-    myair_client.device_token = "device_token_abc"
-    result = await flow.async_step_reauth_confirm({CONF_USER_NAME: "user", CONF_PASSWORD: "pass"})
-    assert result["type"] == "abort"
-    assert result["reason"] == "reauth_successful"
-    mock_update = flow.hass.config_entries.async_update_entry
-    assert isinstance(mock_update, MagicMock)
-    mock_update.assert_called_once()
-    _, kwargs = mock_update.call_args
-    assert CONF_DEVICE_TOKEN in kwargs["data"]
-    assert kwargs["data"][CONF_DEVICE_TOKEN] == "device_token_abc"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("entry_unique_id", "device_serial_number", "step_name", "helper_name", "user_input"),
-    [
-        (
-            "SN123",
-            "SN999",
-            "async_step_reauth_confirm",
-            "get_device",
-            {CONF_USER_NAME: "user", CONF_PASSWORD: "pass"},
-        ),
-        (
-            "SN123",
-            "SN999",
-            "async_step_reauth_verify_mfa",
-            "get_mfa_device",
-            {CONF_VERIFICATION_CODE: "654321"},
-        ),
-    ],
-)
-async def test_async_step_reauth_aborts_on_unverified_device_identity(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    entry_unique_id: str | None,
-    device_serial_number: str,
-    step_name: str,
-    helper_name: str,
-    user_input: dict[str, str],
-) -> None:
-    """Verify reauth refuses to update an entry with an unverified device identity.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reauthentication.
-        myair_client (MagicMock): Client associated with the existing entry.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the selected auth helper.
-        entry_unique_id (str | None): Existing entry serial used for identity comparison.
-        device_serial_number (str): Serial returned by the mismatched account case.
-        step_name (str): Reauth step method selected by this parameter case.
-        helper_name (str): Auth helper patched for the selected step.
-        user_input (dict[str, str]): Credentials or MFA code submitted by the case.
-    """
-    config_entry = MockConfigEntry(
-        domain="resmed_myair",
-        title="ResMed-CPAP",
-        data={CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA},
-        entry_id="mock_entry_id",
-        unique_id=entry_unique_id,
-        version=2,
-    )
-    flow._entry = config_entry
-    flow._client = myair_client
-    flow._data = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA}
-    flow.hass.config_entries.async_schedule_reload = MagicMock()
-    mismatched_device = MyAirDevice.from_api(
-        {
-            "serialNumber": device_serial_number,
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "Guest CPAP",
-        }
-    )
-    helper_result = (
-        (AUTHN_SUCCESS, mismatched_device, myair_client)
-        if helper_name == "get_device"
-        else (AUTHN_SUCCESS, mismatched_device)
-    )
-    monkeypatch.setattr(config_flow, helper_name, AsyncMock(return_value=helper_result))
-
-    result = await getattr(flow, step_name)(user_input)
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "wrong_account"
-    flow.hass.config_entries.async_update_entry.assert_not_called()
-    flow.hass.config_entries.async_schedule_reload.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("step_name", "helper_name", "user_input"),
-    [
-        (
-            "async_step_reauth_confirm",
-            "get_device",
-            {CONF_USER_NAME: "user", CONF_PASSWORD: "pass"},
-        ),
-        (
-            "async_step_reauth_verify_mfa",
-            "get_mfa_device",
-            {CONF_VERIFICATION_CODE: "654321"},
-        ),
-    ],
-)
-async def test_async_step_reauth_backfills_legacy_entry_unique_id(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    step_name: str,
-    helper_name: str,
-    user_input: dict[str, str],
-) -> None:
-    """Verify reauth backfills a missing unique ID on a legacy entry.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reauthentication.
-        myair_client (MagicMock): Client carrying the refreshed device token.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the selected auth helper.
-        step_name (str): Reauth step method selected by this parameter case.
-        helper_name (str): Auth helper patched for the selected step.
-        user_input (dict[str, str]): Credentials or MFA code submitted by the case.
-    """
-    config_entry = MockConfigEntry(
-        domain="resmed_myair",
-        title="ResMed-CPAP",
-        data={CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA},
-        entry_id="mock_entry_id",
-        unique_id=None,
-        version=2,
-    )
-    flow._entry = config_entry
-    flow._client = myair_client
-    flow.hass.config_entries.async_schedule_reload = MagicMock()
-    myair_client.device_token = "updated-token"
-    flow._data = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA}
-    device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN123",
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "CPAP",
-        }
-    )
-    helper_result = (
-        (AUTHN_SUCCESS, device, myair_client)
-        if helper_name == "get_device"
-        else (AUTHN_SUCCESS, device)
-    )
-    monkeypatch.setattr(config_flow, helper_name, AsyncMock(return_value=helper_result))
-
-    result = await getattr(flow, step_name)(user_input)
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "reauth_successful"
-    _, kwargs = flow.hass.config_entries.async_update_entry.call_args
-    assert kwargs["entry"] is config_entry
-    assert kwargs["data"] == {
-        CONF_USER_NAME: "user",
-        CONF_PASSWORD: "pass",
-        CONF_REGION: REGION_NA,
-        CONF_DEVICE_TOKEN: "updated-token",
-    }
-    assert kwargs["unique_id"] == "SN123"
-    flow.hass.config_entries.async_schedule_reload.assert_called_once_with("mock_entry_id")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    (
-        "is_email_verified",
-        "client_exists",
-        "expected_abort_reason",
-    ),
-    [
-        (False, True, "incomplete_account_verify_email"),
-        (True, True, "incomplete_account"),
-        # Without a client, the step shows the form instead of aborting.
-        (None, False, None),
-        ("exception", True, "incomplete_account"),
-    ],
-)
-async def test_async_step_reauth_verify_mfa_incomplete_account(
-    monkeypatch: pytest.MonkeyPatch,
-    is_email_verified: bool | str | None,
-    client_exists: bool,
-    expected_abort_reason: str | None,
-    hass: MagicMock,
-    config_entry: MockConfigEntry,
-    myair_client: MagicMock,
-) -> None:
-    """Reauth MFA aborts for incomplete accounts or prompts again without a client.
-
-    Args:
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the MFA helper.
-        is_email_verified (bool | str | None): Email-check result, including parse-error case.
-        client_exists (bool): Whether the case supplies an authenticated client.
-        expected_abort_reason (str | None): Abort reason expected for the account state, or
-            `None` when the form is shown.
-        hass (MagicMock): Home Assistant double attached to the temporary flow.
-        config_entry (MockConfigEntry): Existing entry used by the reauth flow.
-        myair_client (MagicMock): Client double used by cases that check email verification.
-    """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    flow._data = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA}
-    flow._entry = config_entry
-
-    monkeypatch.setattr(
-        config_flow,
-        "get_mfa_device",
-        AsyncMock(side_effect=IncompleteAccountError("incomplete")),
-    )
-
-    if client_exists:
-        flow._client = myair_client
-        if is_email_verified == "exception":
-            flow._client.is_email_verified = AsyncMock(side_effect=ParsingError("fail"))
-        else:
-            flow._client.is_email_verified = AsyncMock(return_value=is_email_verified)
-    else:
-        flow._client = None
-
-    result = await flow.async_step_reauth_verify_mfa({CONF_VERIFICATION_CODE: "654321"})
-
-    if not client_exists:
-        assert result["type"] == "form"
-        assert result["step_id"] == "reauth_verify_mfa"
-    else:
-        assert result["type"] == "abort"
-        assert result["reason"] == expected_abort_reason
-
-    if client_exists and is_email_verified != "exception":
-        flow._client.is_email_verified.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_async_step_reauth_verify_mfa_error(
-    flow: MyAirConfigFlow,
-    config_entry: MockConfigEntry,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify reauth MFA failures return the form with an MFA error.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow handling the reauth MFA submission.
-        config_entry (MockConfigEntry): Existing entry attached to the flow.
-        myair_client (MagicMock): Client holding the failed MFA challenge.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the failing MFA helper.
-    """
-    flow._client = myair_client
-    flow._data = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass"}
-    flow._entry = config_entry
-    monkeypatch.setattr(
-        config_flow,
-        "get_mfa_device",
-        AsyncMock(side_effect=AuthenticationError("fail")),
-    )
-    result = await flow.async_step_reauth_verify_mfa({CONF_VERIFICATION_CODE: "bad"})
-    assert result["type"] == "form"
-    assert result["step_id"] == "reauth_verify_mfa"
-    assert "errors" in result
-    assert result["errors"]["base"] == "mfa_error"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    (
-        "connect_return",
-        "get_user_device_data_return",
-        "expected_status",
-        "expected_device",
-        "raises",
-    ),
-    [
-        (AUTHN_SUCCESS, {"serialNumber": "SN123"}, AUTHN_SUCCESS, {"serialNumber": "SN123"}, None),
-        ("AUTHN_FAIL", None, "AUTHN_FAIL", None, None),
-        ("FAIL", None, "FAIL", None, None),
-        (Exception("fail"), None, None, None, Exception),
-    ],
-)
-async def test_get_device_variants(
-    connect_return: str | Exception | None,
-    get_user_device_data_return: dict[str, object] | None,
-    expected_status: str | None,
-    expected_device: dict[str, object] | None,
-    raises: type[BaseException] | None,
-    hass: MagicMock,
-    session: MagicMock,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify `get_device` handles connection outcomes and device payload variants.
-
-    Args:
-        connect_return (str | Exception | None): Connection status, exception,
-            or `None` returned by the client case.
-        get_user_device_data_return (dict[str, object] | None): Device payload returned after
-            successful authentication, or `None` for no device.
-        expected_status (str | None): Status expected from `get_device` for the case.
-        expected_device (dict[str, object] | None): Device payload expected in the result.
-        raises (type[BaseException] | None): Exception type expected for the failure case.
-        hass (MagicMock): Home Assistant double passed to client-session creation.
-        session (MagicMock): Client session returned by the patched session factory.
-        myair_client (MagicMock): REST client double configured for this case.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for client construction dependencies.
-    """
-    mock_client = myair_client
-    if isinstance(connect_return, Exception):
-        mock_client.connect = AsyncMock(side_effect=connect_return)
-    else:
-        mock_client.connect = AsyncMock(return_value=connect_return)
-    if get_user_device_data_return is None:
-        mock_client.get_user_device_data = AsyncMock(return_value=None)
-    else:
-        mock_client.get_user_device_data = AsyncMock(
-            return_value=MyAirDevice.from_api(get_user_device_data_return)
-        )
-    monkeypatch.setattr(config_flow, "MyAirConfig", MagicMock())
-    monkeypatch.setattr(config_flow, "RESTClient", lambda *a, **k: mock_client)
-    monkeypatch.setattr(config_flow, "async_create_clientsession", lambda *a, **k: session)
-
-    if raises:
-        with pytest.raises(raises):
-            await get_device(hass, "user", "pass", "region", device_token=None)
-    else:
-        status, device, client = await get_device(hass, "user", "pass", "region", device_token=None)
-        assert status == expected_status
-        if expected_device is None:
-            assert device is expected_device
-        else:
-            assert device == MyAirDevice.from_api(expected_device)
-        assert client is mock_client
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    (
-        "verify_return",
-        "get_user_device_data_return",
-        "verify_side_effect",
-        "get_user_device_data_side_effect",
-        "expected_status",
-        "expected_device",
-        "raises",
-    ),
-    [
-        (
-            AUTHN_SUCCESS,
-            {"serialNumber": "123"},
-            None,
-            None,
-            AUTHN_SUCCESS,
-            {"serialNumber": "123"},
-            None,
-        ),
-        ("MFA_FAIL", {"error": "bad code"}, None, None, "MFA_FAIL", {"error": "bad code"}, None),
-        (None, None, Exception("fail"), None, None, None, Exception),
-        (AUTHN_SUCCESS, None, None, Exception("fail_device"), None, None, Exception),
-    ],
-)
-async def test_get_mfa_device_variants(
-    verify_return: str,
-    get_user_device_data_return: dict[str, object] | None,
-    verify_side_effect: type[BaseException] | None,
-    get_user_device_data_side_effect: type[BaseException] | None,
-    expected_status: str | None,
-    expected_device: dict[str, object] | None,
-    raises: type[BaseException] | None,
-    myair_client: MagicMock,
-) -> None:
-    """Verify `get_mfa_device` handles MFA outcomes and follow-up device fetches.
-
-    Args:
-        verify_return (str): MFA status returned by the client in the success path.
-        get_user_device_data_return (dict[str, object] | None): Device payload returned after
-            MFA, or `None` for a missing device.
-        verify_side_effect (type[BaseException] | None): Exception type raised during MFA, if any.
-        get_user_device_data_side_effect (type[BaseException] | None): Exception type raised
-            while fetching the device, if any.
-        expected_status (str | None): Status expected from `get_mfa_device` for the case.
-        expected_device (dict[str, object] | None): Device payload expected in the result.
-        raises (type[BaseException] | None): Exception type expected for the failure case.
-        myair_client (MagicMock): REST client double configured for this case.
-    """
-    mock_client = myair_client
-    if verify_side_effect:
-        mock_client.verify_mfa_and_get_access_token = AsyncMock(side_effect=verify_side_effect)
-    else:
-        mock_client.verify_mfa_and_get_access_token = AsyncMock(return_value=verify_return)
-    if get_user_device_data_side_effect:
-        mock_client.get_user_device_data = AsyncMock(side_effect=get_user_device_data_side_effect)
-    elif get_user_device_data_return is None:
-        mock_client.get_user_device_data = AsyncMock(return_value=None)
-    else:
-        mock_client.get_user_device_data = AsyncMock(
-            return_value=MyAirDevice.from_api(get_user_device_data_return)
-        )
-
-    if raises:
-        with pytest.raises(raises):
-            await get_mfa_device(mock_client, "123456")
-    else:
-        status, device = await get_mfa_device(mock_client, "123456")
-        mock_client.verify_mfa_and_get_access_token.assert_awaited_once_with("123456")
-        mock_client.get_user_device_data.assert_awaited_once_with(initial=True)
-        assert status == expected_status
-        if expected_device is None:
-            assert device is expected_device
-        else:
-            assert device == MyAirDevice.from_api(expected_device)
-
-
-@pytest.mark.asyncio
-async def test_get_device_passes_device_token(
-    hass: MagicMock, myair_client: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify `get_device` forwards the remembered token into `MyAirConfig`.
-
-    Args:
-        hass (MagicMock): Home Assistant double passed to `get_device`.
-        myair_client (MagicMock): Client returned after constructing the config.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for config and client factories.
-    """
-    mock_client = myair_client
-    mock_client.connect = AsyncMock(return_value=AUTHN_SUCCESS)
-    mock_client.get_user_device_data = AsyncMock(return_value=MyAirDevice.from_api({}))
-    mock_config = MagicMock()
-    monkeypatch.setattr(config_flow, "MyAirConfig", mock_config)
-    monkeypatch.setattr(config_flow, "RESTClient", lambda *a, **k: mock_client)
-    monkeypatch.setattr(config_flow, "async_create_clientsession", lambda *a, **k: MagicMock())
-
-    await get_device(hass, "user", "pass", "region", device_token="token123")
-    mock_config.assert_called_once_with(
-        username="user", password="pass", region="region", device_token="token123"
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("step_name", "expected_step_id", "source"),
-    [
-        ("async_step_verify_mfa", "verify_mfa", None),
-        ("async_step_reauth_verify_mfa", "reauth_verify_mfa", None),
-        ("async_step_reconfigure_verify_mfa", "reconfigure_verify_mfa", SOURCE_RECONFIGURE),
-    ],
-)
-async def test_async_step_verify_mfa_status_variants(
-    flow: MyAirConfigFlow,
-    step_name: str,
-    expected_step_id: str,
-    source: str | None,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Verify non-success MFA statuses keep each selected flow on its error form.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow handling the MFA status.
-        step_name (str): MFA step method selected by this parameter case.
-        expected_step_id (str): Form step ID expected for the selected method.
-        source (str | None): Optional flow source, set for reconfigure cases.
-        myair_client (MagicMock): Client double receiving the failed MFA response.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the MFA helper.
-        config_entry (MockConfigEntry): Existing entry used by reauth or reconfigure cases.
-    """
-    flow._client = myair_client
-    flow._data = {CONF_USER_NAME: "user"}
-    if source == SOURCE_RECONFIGURE:
-        flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": config_entry.entry_id}
-        flow.hass.config_entries.async_get_known_entry = MagicMock(return_value=config_entry)
-    user_input = {CONF_VERIFICATION_CODE: "badcode"}
-    monkeypatch.setattr(
-        config_flow,
-        "get_mfa_device",
-        AsyncMock(return_value=("MFA_FAIL", MyAirDevice.from_api({}))),
-    )
-    result = await getattr(flow, step_name)(user_input)
-
-    assert result["type"] == "form"
-    assert result["step_id"] == expected_step_id
-    # Require explicit mfa_error for non-success MFA status to avoid masking regressions
-    assert "base" in result["errors"]
-    assert result["errors"]["base"] == "mfa_error"
-
-
-@pytest.mark.asyncio
-async def test_async_step_reauth_calls_confirm(
-    hass: MagicMock, config_entry: MockConfigEntry
-) -> None:
-    """Verify the reauth route loads entry data before calling confirm.
-
-    Args:
-        hass (MagicMock): Home Assistant double used for entry lookup.
-        config_entry (MockConfigEntry): Existing entry returned by the lookup.
-    """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    flow.context = {"source": SOURCE_REAUTH, "entry_id": "123"}
-    flow._data = {}
-    flow.hass.config_entries.async_get_known_entry = MagicMock(return_value=config_entry)
-
-    flow.async_step_reauth_confirm = AsyncMock(return_value={"type": "form"})
-    entry_data = {"foo": "bar"}
-
-    result = await flow.async_step_reauth(entry_data)
-    assert result == {"type": "form"}
-    assert flow._entry == config_entry
-    assert flow._data["foo"] == "bar"
-    flow.async_step_reauth_confirm.assert_awaited_once()
-    flow.hass.config_entries.async_get_known_entry.assert_called_once_with("123")
-
-
-@pytest.mark.asyncio
-async def test_async_step_reconfigure_success_updates_entry_and_schedules_reload(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify reconfigure validates the same device before updating setup data.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reconfiguration.
-        myair_client (MagicMock): Client carrying the refreshed device token.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for successful device lookup.
-    """
-    config_entry = _reconfigure_entry()
-    device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN123",
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "CPAP",
-        }
-    )
-    myair_client.device_token = "new-token"
-    monkeypatch.setattr(
-        config_flow,
-        "get_device",
-        AsyncMock(return_value=(AUTHN_SUCCESS, device, myair_client)),
-    )
-    _prepare_reconfigure_flow(flow, config_entry, myair_client)
-
-    result = await flow.async_step_reconfigure(
-        {
-            CONF_USER_NAME: "new@example.com",
-            CONF_PASSWORD: "new-password",
-            CONF_REGION: REGION_EU,
-        }
-    )
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "reconfigure_successful"
-    get_device_mock = config_flow.get_device
-    assert isinstance(get_device_mock, AsyncMock)
-    get_device_mock.assert_awaited_once_with(
-        flow.hass,
-        "new@example.com",
-        "new-password",
-        REGION_EU,
-        "old-token",
-    )
-    flow.hass.config_entries.async_get_known_entry.assert_any_call("mock_entry_id")
-    _, kwargs = flow.hass.config_entries.async_update_entry.call_args
-    assert kwargs["entry"] is config_entry
-    assert kwargs["data"] == _credential_data(
-        "new@example.com", "new-password", REGION_EU, "new-token"
-    )
-    flow.hass.config_entries.async_schedule_reload.assert_called_once_with("mock_entry_id")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("step_name", "helper_name", "user_input"),
-    [
-        (
-            "async_step_reconfigure",
-            "get_device",
-            {
-                CONF_USER_NAME: "new@example.com",
-                CONF_PASSWORD: "new-password",
-                CONF_REGION: REGION_EU,
-            },
-        ),
-        (
-            "async_step_reconfigure_verify_mfa",
-            "get_mfa_device",
-            {CONF_VERIFICATION_CODE: "654321"},
-        ),
-    ],
-)
-async def test_async_step_reconfigure_backfills_legacy_entry_unique_id(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    step_name: str,
-    helper_name: str,
-    user_input: dict[str, str],
-) -> None:
-    """Verify reconfigure backfills a missing unique ID on a legacy entry.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reconfiguration.
-        myair_client (MagicMock): Client carrying the refreshed device token.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the selected auth helper.
-        step_name (str): Reconfigure step method selected by this parameter case.
-        helper_name (str): Auth helper patched for the selected step.
-        user_input (dict[str, str]): Updated credentials or MFA code submitted by the case.
-    """
-    flow_data = (
-        _credential_data("new@example.com", "new-password", REGION_EU, "old-token")
-        if step_name == "async_step_reconfigure_verify_mfa"
-        else None
-    )
-    config_entry = _reconfigure_entry(unique_id=None)
-    _prepare_reconfigure_flow(flow, config_entry, myair_client, flow_data=flow_data)
-    myair_client.device_token = "updated-token"
-    device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN123",
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "CPAP",
-        }
-    )
-    helper_result = (
-        (AUTHN_SUCCESS, device, myair_client)
-        if helper_name == "get_device"
-        else (AUTHN_SUCCESS, device)
-    )
-    monkeypatch.setattr(config_flow, helper_name, AsyncMock(return_value=helper_result))
-
-    result = await getattr(flow, step_name)(user_input)
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "reconfigure_successful"
-    _, kwargs = flow.hass.config_entries.async_update_entry.call_args
-    assert kwargs["entry"] is config_entry
-    assert kwargs["data"] == _credential_data(
-        "new@example.com", "new-password", REGION_EU, "updated-token"
-    )
-    assert kwargs["unique_id"] == "SN123"
-    flow.hass.config_entries.async_schedule_reload.assert_called_once_with("mock_entry_id")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("step_name", "helper_name", "user_input"),
-    [
-        (
-            "async_step_reconfigure",
-            "get_device",
-            {
-                CONF_USER_NAME: "new@example.com",
-                CONF_PASSWORD: "new-password",
-                CONF_REGION: REGION_EU,
-            },
-        ),
-        (
-            "async_step_reconfigure_verify_mfa",
-            "get_mfa_device",
-            {CONF_VERIFICATION_CODE: "654321"},
-        ),
-    ],
-)
-async def test_async_step_reconfigure_aborts_on_unverified_device_identity(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    step_name: str,
-    helper_name: str,
-    user_input: dict[str, str],
-) -> None:
-    """Verify reconfigure refuses to update an entry when device identity changes.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reconfiguration.
-        myair_client (MagicMock): Client associated with the existing entry.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the selected auth helper.
-        step_name (str): Reconfigure step method selected by this parameter case.
-        helper_name (str): Auth helper patched for the selected step.
-        user_input (dict[str, str]): Updated credentials or MFA code submitted by the case.
-    """
-    flow_data = (
-        _credential_data("new@example.com", "new-password", REGION_EU, "old-token")
-        if step_name == "async_step_reconfigure_verify_mfa"
-        else None
-    )
-    config_entry = _reconfigure_entry()
-    _prepare_reconfigure_flow(flow, config_entry, myair_client, flow_data=flow_data)
-    mismatched_device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN999",
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "Guest CPAP",
-        }
-    )
-    helper_result = (
-        (AUTHN_SUCCESS, mismatched_device, myair_client)
-        if helper_name == "get_device"
-        else (AUTHN_SUCCESS, mismatched_device)
-    )
-    monkeypatch.setattr(config_flow, helper_name, AsyncMock(return_value=helper_result))
-
-    result = await getattr(flow, step_name)(user_input)
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "wrong_account"
-    flow.hass.config_entries.async_update_entry.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_async_step_reconfigure_legacy_backfill_aborts_on_duplicate_unique_id(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify legacy reconfigure refuses a serial already used by another entry.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reconfiguration.
-        myair_client (MagicMock): Client carrying the refreshed device token.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for successful device lookup.
-    """
-    legacy_entry = _reconfigure_entry(
-        unique_id=None,
-        entry_id="legacy_entry",
-        title="Legacy ResMed-CPAP",
-    )
-    existing_entry = _reconfigure_entry(
-        entry_id="existing_entry",
-        title="Existing ResMed-CPAP",
-        username="existing@example.com",
-    )
-    _prepare_reconfigure_flow(
-        flow,
-        legacy_entry,
-        myair_client,
-        existing_unique_id_entry=existing_entry,
-    )
-    myair_client.device_token = "updated-token"
-    device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN123",
-            "fgDeviceManufacturerName": "ResMed",
-            "localizedName": "CPAP",
-        }
-    )
-    monkeypatch.setattr(
-        config_flow,
-        "get_device",
-        AsyncMock(return_value=(AUTHN_SUCCESS, device, myair_client)),
-    )
-
-    result = await flow.async_step_reconfigure(
-        {
-            CONF_USER_NAME: "new@example.com",
-            CONF_PASSWORD: "new-password",
-            CONF_REGION: REGION_EU,
-        }
-    )
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "already_configured"
-    flow.hass.config_entries.async_update_entry.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("is_email_verified", "expected_abort_reason"),
-    [(False, "incomplete_account_verify_email"), (True, "incomplete_account")],
-)
-async def test_async_step_reconfigure_incomplete_account_abort_variants(
-    flow: MyAirConfigFlow,
-    myair_client: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    is_email_verified: bool,
-    expected_abort_reason: str,
-) -> None:
-    """Verify reconfigure MFA preserves incomplete-account abort handling.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow performing the reconfiguration.
-        myair_client (MagicMock): Client whose email-verification result drives the case.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the failing MFA helper.
-        is_email_verified (bool): Email-verification result used to choose the abort reason.
-        expected_abort_reason (str): Abort reason expected for the account state.
-    """
-    flow_data = _credential_data("new@example.com", "new-password", REGION_EU, "old-token")
-    config_entry = _reconfigure_entry()
-    _prepare_reconfigure_flow(flow, config_entry, myair_client, flow_data=flow_data)
-    flow._client.is_email_verified = AsyncMock(return_value=is_email_verified)
-    monkeypatch.setattr(
-        config_flow,
-        "get_mfa_device",
-        AsyncMock(side_effect=IncompleteAccountError("incomplete")),
-    )
-
-    result = await flow.async_step_reconfigure_verify_mfa({CONF_VERIFICATION_CODE: "654321"})
-
-    assert result["type"] == "abort"
-    assert result["reason"] == expected_abort_reason
-    flow._client.is_email_verified.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_async_step_user_not_device_or_not_authn_success(
-    monkeypatch: pytest.MonkeyPatch, hass: MagicMock
-) -> None:
-    """Verify a non-success device lookup advances the flow to MFA verification.
-
-    Args:
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the device lookup helper.
-        hass (MagicMock): Home Assistant double attached to the temporary flow.
-    """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    flow._data = {}
-
-    monkeypatch.setattr(
-        "custom_components.resmed_myair.config_flow.get_device",
-        AsyncMock(return_value=("MFA_REQUIRED", None, MagicMock())),
-    )
-    flow.async_step_verify_mfa = AsyncMock(return_value={"type": "form", "step_id": "verify_mfa"})
-
-    user_input = {
-        CONF_USER_NAME: "user",
-        CONF_PASSWORD: "pass",
-        CONF_REGION: REGION_NA,
-    }
-
-    result = await flow.async_step_user(user_input)
-    assert result == {"type": "form", "step_id": "verify_mfa"}
-    flow.async_step_verify_mfa.assert_awaited_once()
-
-
-@pytest.mark.parametrize(
-    ("step_name", "expected_step_id", "source", "needs_entry"),
-    [
-        ("async_step_verify_mfa", "verify_mfa", None, False),
-        ("async_step_reauth_verify_mfa", "reauth_verify_mfa", None, True),
-        (
-            "async_step_reconfigure_verify_mfa",
-            "reconfigure_verify_mfa",
-            SOURCE_RECONFIGURE,
-            True,
-        ),
-    ],
-)
-@pytest.mark.asyncio
-async def test_async_step_verify_mfa_parsing_error_variants(
-    flow: MyAirConfigFlow,
-    monkeypatch: pytest.MonkeyPatch,
-    config_entry: MockConfigEntry,
-    myair_client: MagicMock,
-    step_name: str,
-    expected_step_id: str,
-    source: str | None,
-    needs_entry: bool,
-) -> None:
-    """Verify parsing errors keep MFA verification on the active form.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow handling the MFA submission.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the failing MFA helper.
-        config_entry (MockConfigEntry): Existing entry for reauth and reconfigure cases.
-        myair_client (MagicMock): Client holding the active MFA challenge.
-        step_name (str): MFA step method selected by this parameter case.
-        expected_step_id (str): Form step ID expected for the selected method.
-        source (str | None): Optional flow source, set for reconfigure cases.
-        needs_entry (bool): Whether the selected case needs an existing entry attached.
-    """
-    flow._data = {}
-    flow._client = myair_client
-    if needs_entry:
-        flow._entry = config_entry
-    if source == SOURCE_RECONFIGURE:
-        flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": config_entry.entry_id}
-        flow.hass.config_entries.async_get_known_entry = MagicMock(return_value=config_entry)
-
-    monkeypatch.setattr(
-        config_flow,
-        "get_mfa_device",
-        AsyncMock(side_effect=ParsingError("bad parse")),
-    )
-
-    result = await getattr(flow, step_name)({CONF_VERIFICATION_CODE: "654321"})
-
-    assert result["type"] == "form"
-    assert result["step_id"] == expected_step_id
-    assert result["errors"]["base"] == "mfa_error"
-
-
-@pytest.mark.asyncio
-async def test_async_step_reauth_no_entry(hass: MagicMock) -> None:
-    """Verify reauth raises when the referenced config entry no longer exists.
-
-    Args:
-        hass (MagicMock): Home Assistant double configured to report a missing entry.
-    """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    flow.hass.config_entries.async_get_known_entry = MagicMock(
-        side_effect=UnknownEntry("missing_entry")
-    )
-    flow.context = {"source": SOURCE_REAUTH, "entry_id": "missing_entry"}
-
-    with pytest.raises(UnknownEntry):
-        await flow.async_step_reauth({})
-    flow.hass.config_entries.async_get_known_entry.assert_called_once_with("missing_entry")
-
-
-@pytest.mark.parametrize(
-    ("step_name", "user_input", "flow_data", "expected_step_id", "expected_error", "needs_entry"),
-    [
-        (
-            "async_step_user",
-            {
-                CONF_USER_NAME: "user",
-                CONF_PASSWORD: "pass",
-                CONF_REGION: REGION_NA,
-            },
-            {},
-            "user",
-            "authentication_error",
-            False,
-        ),
-        (
-            "async_step_reauth_confirm",
-            {
-                CONF_USER_NAME: "user",
-                CONF_PASSWORD: "pw",
-            },
-            {
-                CONF_USER_NAME: "user",
-                CONF_PASSWORD: "pw",
-                CONF_REGION: REGION_NA,
-                CONF_DEVICE_TOKEN: "token",
-            },
-            "reauth_confirm",
-            "authentication_error",
-            True,
-        ),
-        (
-            "async_step_verify_mfa",
-            {CONF_VERIFICATION_CODE: "654321"},
-            {},
-            "verify_mfa",
-            "mfa_error",
-            False,
-        ),
-        (
-            "async_step_reconfigure",
-            {
-                CONF_USER_NAME: "user",
-                CONF_PASSWORD: "pw",
-                CONF_REGION: REGION_EU,
-            },
-            {},
-            "reconfigure",
-            "authentication_error",
-            True,
-        ),
-        (
-            "async_step_reconfigure_verify_mfa",
-            {CONF_VERIFICATION_CODE: "654321"},
-            {
-                CONF_USER_NAME: "user",
-                CONF_PASSWORD: "pw",
-                CONF_REGION: REGION_EU,
-                CONF_DEVICE_TOKEN: "token",
-            },
-            "reconfigure_verify_mfa",
-            "mfa_error",
-            True,
-        ),
-    ],
-)
-@pytest.mark.asyncio
-async def test_async_step_device_missing_serial_number_variants(
-    flow: MyAirConfigFlow,
-    monkeypatch: pytest.MonkeyPatch,
-    config_entry: MockConfigEntry,
-    step_name: str,
-    user_input: dict[str, str],
-    flow_data: dict[str, str],
-    expected_step_id: str,
-    expected_error: str,
-    needs_entry: bool,
-) -> None:
-    """Verify missing device serial numbers keep the active auth form open.
-
-    Args:
-        flow (MyAirConfigFlow): Config flow handling the selected auth step.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the selected auth helper.
-        config_entry (MockConfigEntry): Existing entry for reauth and reconfigure cases.
-        step_name (str): Auth step method selected by this parameter case.
-        user_input (dict[str, str]): Credentials or MFA code submitted by the case.
-        flow_data (dict[str, str]): Transient flow data preloaded before the step.
-        expected_step_id (str): Form step ID expected for the selected method.
-        expected_error (str): Form error expected when the serial is absent.
-        needs_entry (bool): Whether the selected case needs an existing entry attached.
-    """
-    flow._data = flow_data
-    if needs_entry:
-        flow._entry = config_entry
-    if step_name.startswith("async_step_reconfigure"):
-        flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": config_entry.entry_id}
-        flow.hass.config_entries.async_get_known_entry = MagicMock(return_value=config_entry)
-    device = MyAirDevice.from_api({"fgDeviceManufacturerName": "ResMed", "localizedName": "CPAP"})
-    if "verify_mfa" in step_name:
-        flow._client = MagicMock(spec=RESTClient)
-        monkeypatch.setattr(
-            config_flow,
-            "get_mfa_device",
-            AsyncMock(return_value=(AUTHN_SUCCESS, device)),
-        )
-    else:
-        monkeypatch.setattr(
-            config_flow,
-            "get_device",
-            AsyncMock(return_value=(AUTHN_SUCCESS, device, MagicMock(spec=RESTClient))),
-        )
-
-    result = await getattr(flow, step_name)(user_input)
-
-    assert result["type"] == "form"
-    assert result["step_id"] == expected_step_id
-    assert result["errors"]["base"] == expected_error
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("exception", "expected_error"),
-    [
-        (ParsingError("parse error"), "authentication_error"),
-        (AuthenticationError("auth error"), "authentication_error"),
-        (HttpProcessingError(), "authentication_error"),
-        (ServiceUnavailableError("maintenance"), "authentication_error"),
-    ],
-)
-async def test_async_step_reauth_confirm_exceptions(
-    monkeypatch: pytest.MonkeyPatch,
-    exception: object,
-    expected_error: object,
-    hass: MagicMock,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Verify reauth confirm maps each client exception to the expected error path.
-
-    Args:
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the failing device helper.
-        exception (object): Exception instance supplied by the parameterized case.
-        expected_error (object): Form error expected for the exception case.
-        hass (MagicMock): Home Assistant double attached to the flow.
-        config_entry (MockConfigEntry): Existing entry being reauthenticated.
-    """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    flow._data = {
-        CONF_PASSWORD: "pw",
-        CONF_REGION: REGION_NA,
-        CONF_DEVICE_TOKEN: "token",
-    }
-    flow._entry = config_entry
-    monkeypatch.setattr(
-        "custom_components.resmed_myair.config_flow.get_device",
-        AsyncMock(side_effect=exception),
-    )
-    user_input = {
-        CONF_USER_NAME: "user",
-        CONF_PASSWORD: "pw",
-    }
-
-    result = await flow.async_step_reauth_confirm(user_input)
-
-    assert result["type"] == "form"
-    assert result["step_id"] == "reauth_confirm"
-    assert result["errors"]["base"] == expected_error
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    (
-        "is_email_verified",
-        "expected_abort_reason",
-    ),
-    [
-        pytest.param(
-            False,
-            "incomplete_account_verify_email",
-            id="verify-mfa-email-unverified",
-        ),
-        pytest.param(
-            True,
-            "incomplete_account",
-            id="verify-mfa-email-verified",
-        ),
-        pytest.param(
-            "exception",
-            "incomplete_account",
-            id="verify-mfa-email-check-parse-error",
-        ),
-    ],
-)
-async def test_async_step_initial_incomplete_account_abort_variants(
-    monkeypatch: pytest.MonkeyPatch,
-    is_email_verified: bool | str,
-    expected_abort_reason: str,
-    hass: MagicMock,
-    myair_client: MagicMock,
-) -> None:
-    """Verify initial MFA incomplete-account branches converge on abort reasons.
-
-    Args:
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the MFA helper.
-        is_email_verified (bool | str): Email-check result, including parse-error case.
-        expected_abort_reason (str): Abort reason expected for the account state.
-        hass (MagicMock): Home Assistant double attached to the temporary flow.
-        myair_client (MagicMock): Client double used by cases that check email verification.
-    """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    monkeypatch.setattr(
-        config_flow,
-        "get_mfa_device",
-        AsyncMock(side_effect=IncompleteAccountError("fail")),
-    )
-
-    flow._client = myair_client
-    if is_email_verified == "exception":
-        flow._client.is_email_verified = AsyncMock(side_effect=ParsingError("fail"))
-    else:
-        flow._client.is_email_verified = AsyncMock(return_value=is_email_verified)
-
-    result = await flow.async_step_verify_mfa({CONF_VERIFICATION_CODE: "654321"})
-
-    assert result["type"] == "abort"
-    assert result["reason"] == expected_abort_reason
-    if is_email_verified != "exception":
-        flow._client.is_email_verified.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_async_step_user_incomplete_account_email_check_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-    hass: MagicMock,
-    myair_client: MagicMock,
-) -> None:
-    """Verify an email check that times out still preserves the abort.
-
-    Args:
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the device lookup helper.
-        hass (MagicMock): Home Assistant double attached to the flow.
-        myair_client (MagicMock): Client whose email check times out.
-    """
-    flow = MyAirConfigFlow()
-    flow.hass = hass
-    flow._data = {CONF_USER_NAME: "user"}
-    user_input = {CONF_USER_NAME: "user", CONF_PASSWORD: "pw", CONF_REGION: REGION_NA}
-    monkeypatch.setattr(
-        "custom_components.resmed_myair.config_flow.get_device",
-        AsyncMock(
-            side_effect=config_flow.IncompleteLoginError(
-                IncompleteAccountError("fail"), myair_client
-            )
-        ),
-    )
-    myair_client.is_email_verified = AsyncMock(side_effect=TimeoutError("request timed out"))
-
-    result = await flow.async_step_user(user_input)
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "incomplete_account"
-    myair_client.is_email_verified.assert_awaited_once()
+    client = myair.connect.await_args.args[0]
+    assert client._config.username == "other@example.com"
+    myair.is_email_verified.assert_awaited_once_with(client)

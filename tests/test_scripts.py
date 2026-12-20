@@ -6,6 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -40,74 +42,27 @@ echo setup >> setup.log
     return repo
 
 
-def test_test_script_runs_setup_when_venv_is_missing(tmp_path: Path) -> None:
-    """Verify the test wrapper bootstraps its venv before invoking pytest.
+@pytest.mark.parametrize(
+    ("script", "arguments", "command"),
+    [
+        ("test", ["tests/test_example.py"], "python -m pytest tests/test_example.py"),
+        ("lint", [], "prek run -a"),
+        ("live_smoke_test", ["--help"], "python scripts/live_smoke_test.py --help"),
+    ],
+)
+def test_script_runs_setup_when_its_tools_are_missing(
+    tmp_path: Path, script: str, arguments: list[str], command: str
+) -> None:
+    """Bootstrap the virtual environment before running a wrapped tool.
 
     Args:
-        tmp_path (Path): Temporary directory used as the isolated repository
-            harness.
+        tmp_path (Path): Temporary directory used as the isolated repository harness.
+        script (str): Wrapper script under test.
+        arguments (list[str]): Arguments passed to the wrapper.
+        command (str): Tool command expected after setup.
     """
-    repo = _copy_script_harness(tmp_path, "test")
+    repo = _copy_script_harness(tmp_path, script)
 
-    result = subprocess.run(
-        [str(repo / "scripts" / "test"), "tests/test_example.py"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    subprocess.run([str(repo / "scripts" / script), *arguments], check=True)
 
-    assert result.returncode == 0
-    assert (repo / "setup.log").read_text(encoding="utf-8").splitlines() == [
-        "setup",
-        "python -m pytest tests/test_example.py",
-    ]
-
-
-def test_lint_script_runs_setup_when_tools_are_missing(tmp_path: Path) -> None:
-    """Verify the lint wrapper installs missing tools before running prek.
-
-    Args:
-        tmp_path (Path): Temporary directory used as the isolated repository
-            harness.
-    """
-    repo = _copy_script_harness(tmp_path, "lint")
-
-    result = subprocess.run(
-        [str(repo / "scripts" / "lint")],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0
-    assert (repo / "setup.log").read_text(encoding="utf-8").splitlines() == [
-        "setup",
-        "prek run -a",
-    ]
-
-
-def test_live_smoke_test_script_runs_setup_when_venv_is_missing(tmp_path: Path) -> None:
-    """Verify the live-smoke wrapper bootstraps its venv before execution.
-
-    Args:
-        tmp_path (Path): Temporary directory used as the isolated repository
-            harness.
-    """
-    repo = _copy_script_harness(tmp_path, "live_smoke_test")
-    (repo / "scripts" / "live_smoke_test.py").write_text(
-        "raise SystemExit(0)\n",
-        encoding="utf-8",
-    )
-
-    result = subprocess.run(
-        [str(repo / "scripts" / "live_smoke_test"), "--help"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0
-    assert (repo / "setup.log").read_text(encoding="utf-8").splitlines() == [
-        "setup",
-        "python scripts/live_smoke_test.py --help",
-    ]
+    assert (repo / "setup.log").read_text(encoding="utf-8").splitlines() == ["setup", command]

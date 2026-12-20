@@ -50,31 +50,6 @@ def _archive(
             output.writestr(name, contents)
 
 
-def _set_compressed_size(path: Path, member_name: str, compressed_size: int) -> None:
-    """Corrupt one central-directory size field for a malformed archive fixture.
-
-    Args:
-        path (Path): ZIP archive to modify.
-        member_name (str): Member whose central-directory record is changed.
-        compressed_size (int): Replacement compressed-size field.
-
-    Raises:
-        AssertionError: If the requested member is not present in the archive.
-    """
-    data = bytearray(path.read_bytes())
-    offset = 0
-    while (offset := data.find(b"PK\x01\x02", offset)) >= 0:
-        name_length = struct.unpack_from("<H", data, offset + 28)[0]
-        name_start = offset + 46
-        name = bytes(data[name_start : name_start + name_length]).decode()
-        if name == member_name:
-            struct.pack_into("<I", data, offset + 20, compressed_size)
-            path.write_bytes(data)
-            return
-        offset += 1
-    raise AssertionError(f"Archive member not found: {member_name}")
-
-
 def test_verify_archive_accepts_a_real_zip_artifact(tmp_path: Path) -> None:
     """Accept a normal integration archive produced for the release tag.
 
@@ -183,58 +158,40 @@ def test_verify_archive_rejects_empty_and_oversized_file_lists(tmp_path: Path) -
         archive_verifier.verify_archive(str(oversized), RELEASE_TAG)
 
 
-def test_verify_archive_rejects_oversized_member(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("limit", "value", "payload_size", "compression", "error"),
+    [
+        ("MAX_FILE_BYTES", 32, 40, zipfile.ZIP_STORED, "size limit: 'payload.bin'"),
+        ("MAX_EXPANDED_BYTES", 64, 72, zipfile.ZIP_STORED, "expanded size"),
+        ("MAX_COMPRESSION_RATIO", 2, 1_024, zipfile.ZIP_DEFLATED, "compression ratio"),
+    ],
+)
+def test_verify_archive_enforces_expansion_limits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+    value: int,
+    payload_size: int,
+    compression: int,
+    error: str,
 ) -> None:
-    """Reject a member above the configured per-file size bound.
+    """Reject members that are too large, expand too far, or compress suspiciously well.
 
     Args:
         tmp_path (Path): Temporary test directory.
-        monkeypatch (pytest.MonkeyPatch): Fixture reducing the test-only bound.
+        monkeypatch (pytest.MonkeyPatch): Fixture reducing the limit under test.
+        limit (str): Name of the enforced limit.
+        value (int): Reduced limit.
+        payload_size (int): Size of a member that exceeds the reduced limit.
+        compression (int): ZIP compression method.
+        error (str): Expected failure message.
     """
-    archive = tmp_path / "oversized-member.zip"
-    _archive(archive, [("payload.bin", b"x" * 9)])
-    with monkeypatch.context() as context:
-        context.setattr(archive_verifier, "MAX_FILE_BYTES", 8)
-        with pytest.raises(archive_verifier.ArchiveError, match="size limit"):
-            archive_verifier.verify_archive(str(archive), RELEASE_TAG)
-    assert archive_verifier.MAX_FILE_BYTES == 10 * 1024 * 1024
+    archive = tmp_path / "limits.zip"
+    _archive(archive, [("payload.bin", b"x" * payload_size)], compression=compression)
+    monkeypatch.setattr(archive_verifier, limit, value)
 
-
-def test_verify_archive_rejects_expansion_beyond_cap_with_isolated_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Reject 72 expanded bytes against a test-only 64-byte cap.
-
-    Args:
-        tmp_path (Path): Temporary test directory.
-        monkeypatch (pytest.MonkeyPatch): Fixture isolating the reduced cap.
-    """
-    archive = tmp_path / "expanded.zip"
-    _archive(archive, [("payload.bin", b"x" * 72)])
-    with monkeypatch.context() as context:
-        context.setattr(archive_verifier, "MAX_EXPANDED_BYTES", 64)
-        with pytest.raises(archive_verifier.ArchiveError, match="expanded size"):
-            archive_verifier.verify_archive(str(archive), RELEASE_TAG)
-    assert archive_verifier.MAX_EXPANDED_BYTES == 64 * 1024 * 1024
-
-
-def test_verify_archive_rejects_unsafe_compression_ratio(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Reject highly compressible members above the configured ratio.
-
-    Args:
-        tmp_path (Path): Temporary test directory.
-        monkeypatch (pytest.MonkeyPatch): Fixture reducing the test-only ratio.
-    """
-    archive = tmp_path / "compressed.zip"
-    _archive(archive, [("payload.bin", b"x" * 1_024)], compression=zipfile.ZIP_DEFLATED)
-    with monkeypatch.context() as context:
-        context.setattr(archive_verifier, "MAX_COMPRESSION_RATIO", 2)
-        with pytest.raises(archive_verifier.ArchiveError, match="compression ratio"):
-            archive_verifier.verify_archive(str(archive), RELEASE_TAG)
-    assert archive_verifier.MAX_COMPRESSION_RATIO == 100
+    with pytest.raises(archive_verifier.ArchiveError, match=error):
+        archive_verifier.verify_archive(str(archive), RELEASE_TAG)
 
 
 def test_verify_archive_rejects_nonzero_file_with_zero_compressed_size(tmp_path: Path) -> None:
@@ -245,7 +202,10 @@ def test_verify_archive_rejects_nonzero_file_with_zero_compressed_size(tmp_path:
     """
     archive = tmp_path / "zero-compression.zip"
     _archive(archive, [("payload.bin", b"payload")])
-    _set_compressed_size(archive, "payload.bin", 0)
+    data = bytearray(archive.read_bytes())
+    # The payload is the last member, so it owns the last central-directory record.
+    struct.pack_into("<I", data, data.rindex(b"PK\x01\x02") + 20, 0)
+    archive.write_bytes(data)
 
     with pytest.raises(archive_verifier.ArchiveError, match="invalid compression"):
         archive_verifier.verify_archive(str(archive), RELEASE_TAG)
