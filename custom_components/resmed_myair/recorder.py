@@ -122,6 +122,7 @@ HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
 }
 
 # myAir respiratory event types counted for each night, with their statistic names.
+# No sensor reports these. Renaming one changes its statistic ID.
 _EVENT_COUNT_NAMES: Mapping[str, str] = {
     "obstructiveApnea": "CPAP Obstructive Apneas",
     "centralApnea": "CPAP Central Apneas",
@@ -218,12 +219,12 @@ def historical_statistic_id(
 ) -> str:
     """Build the recorder statistic ID for a sensor historical import.
 
-    The part after the serial matches the sensor's default entity ID, such as
-    ``cpap_mask_leak``.
+    The part after the serial matches the default entity ID of a sensor with the same
+    name, such as ``cpap_mask_leak``.
 
     Args:
         serial_number (str): Flow generator serial number used in entity unique IDs.
-        name (str): Statistic name, which is also the sensor name.
+        name (str): Statistic name, which is also the sensor name if it has one.
 
     Returns:
         str: Fully-qualified recorder statistic ID.
@@ -368,10 +369,11 @@ def async_import_timeline_statistics(
     if timeline.events is not None:
         counts = Counter(event.event_type for event in timeline.events)
         night |= {f"{event_type}Count": counts[event_type] for event_type in _EVENT_COUNT_NAMES}
+    records = [MyAirSleepRecord.from_api(night)]
     for statistic_desc in TIMELINE_STATISTICS.values():
         async_import_historical_statistics(
             hass,
-            [MyAirSleepRecord.from_api(night)],
+            records,
             historical_statistic_id(serial_number, statistic_desc.name),
             statistic_desc,
         )
