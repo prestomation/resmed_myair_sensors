@@ -185,11 +185,11 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
 
     @property
     def available(self) -> bool:
-        """Return whether the latest refresh succeeded and supplied this sensor's data.
+        """Return whether the latest refresh succeeded and this sensor is available.
 
         Returns:
-            bool: ``False`` after any failed refresh, or when a successful one had no
-                usable data for this sensor.
+            bool: ``False`` after any failed refresh. Otherwise, the availability this
+                sensor set from the latest data.
         """
         return super().available and self._available
 
