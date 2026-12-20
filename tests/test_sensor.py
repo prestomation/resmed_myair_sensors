@@ -132,6 +132,7 @@ async def test_sensors_publish_the_latest_sleep_record(
         "usage",
         "usageAverage7",
         "usageAverage30",
+        "totalSecondsInApnea",
     }
 
     # A night without usage: zero is a value; null, invalid, and missing are unknown.

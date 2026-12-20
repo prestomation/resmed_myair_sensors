@@ -279,6 +279,7 @@ class MyAirTimeInApnea(MyAirBaseSensor):
                 key=TIME_IN_APNEA_KEY,
                 device_class=SensorDeviceClass.DURATION,
                 native_unit_of_measurement=UnitOfTime.SECONDS,
+                state_class=SensorStateClass.MEASUREMENT,
                 entity_registry_enabled_default=False,
             ),
             coordinator,
