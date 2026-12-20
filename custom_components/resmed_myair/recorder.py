@@ -382,17 +382,23 @@ def async_import_timeline_statistics(
 def _night_timestamp(day: date) -> datetime:
     """Return the Recorder timestamp for a myAir Sleep Record date.
 
-    The time is fixed, so importing a night again after the Home Assistant timezone
-    changes replaces its row instead of adding another. 10:00 UTC falls on the same
-    date in every timezone from UTC-10 to UTC+13.
+    The time is fixed at 10:00 UTC, so importing a night again after the Home Assistant
+    time zone changes replaces its row instead of adding another. 10:00 UTC falls on
+    the same date in every zone from UTC-10 to UTC+13. Outside that range, the time is
+    moved only as far as needed to stay within the night's local day, so the night
+    keeps its date. A night can still get two rows when the time zone moves to or from
+    such a zone, because no single instant falls on the same date everywhere.
 
     Args:
         day (date): Date assigned by myAir.
 
     Returns:
-        datetime: 10:00 UTC on that date.
+        datetime: 10:00 UTC on that date, adjusted to fall on ``day`` in the Home
+            Assistant time zone when needed.
     """
-    return datetime.combine(day, time(10), tzinfo=dt_util.UTC)
+    midnight = datetime.combine(day, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    fixed = datetime.combine(day, time(10), tzinfo=dt_util.UTC)
+    return min(max(fixed, midnight), midnight + timedelta(hours=23))
 
 
 async def async_get_sleep_history_from_recorder(

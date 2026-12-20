@@ -778,23 +778,36 @@ async def test_force_poll_finishing_after_reload_does_not_import(
 
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
-@pytest.mark.parametrize("time_zone", ["Pacific/Honolulu", "Pacific/Auckland"])
-async def test_night_is_replaced_after_time_zone_change(
+@pytest.mark.parametrize(
+    ("start_zone", "time_zone"),
+    [
+        pytest.param("America/New_York", "Pacific/Honolulu", id="new-york-to-honolulu"),
+        pytest.param("America/New_York", "Pacific/Auckland", id="new-york-to-auckland"),
+        pytest.param("Pacific/Pago_Pago", "Pacific/Pago_Pago", id="pago-pago-unchanged"),
+        pytest.param("Pacific/Kiritimati", "Pacific/Kiritimati", id="kiritimati-unchanged"),
+    ],
+)
+async def test_night_keeps_one_row_on_its_date_across_time_zones(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     records: list[dict[str, Any]],
+    start_zone: str,
     time_zone: str,
 ) -> None:
-    """Keep one row per night, on its myAir date, when the Home Assistant time zone changes.
+    """Keep one row per night, on its myAir date, across Home Assistant time zone changes.
+
+    Covers zones inside UTC-10 to UTC+13 and zones outside that range, where the
+    saved time is adjusted so the night keeps its date.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
         freezer (FrozenDateTimeFactory): Clock keeping the nights in the recovery window.
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
+        start_zone (str): Time zone Home Assistant starts in.
         time_zone (str): Time zone Home Assistant changes to.
     """
     freezer.move_to("2026-03-05T12:00:00Z")
-    await hass.config.async_set_time_zone("America/New_York")
+    await hass.config.async_set_time_zone(start_zone)
     await _setup(hass, _entry(hass))
     await _imported_statistics(hass)
 
