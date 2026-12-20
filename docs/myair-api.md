@@ -145,7 +145,7 @@ The integration requests a subset of `GetEquipment` for its equipment replacemen
 
 ### Recording a replacement and changing the interval
 
-The Android app 5.7.0.0.744 (from Google Play, inspected December 20, 2026) has one mutation per kind of equipment. Each records a replacement date, a new number of days between replacements, or both, for each component listed. This comes from the app code only: neither mutation has been sent to a live account. The documents below drop the app's field aliases.
+The Android app 5.7.0.0.744 (from Google Play, inspected December 20, 2026) has one mutation per kind of equipment. Each records a replacement date, a new number of days between replacements, or both, for each component listed. The documents below drop the app's field aliases.
 
 ```graphql
 mutation UpdateFgComponents($input: UpdateFlowGeneratorInput!) {
@@ -175,6 +175,11 @@ mutation UpdateMaskComponents($input: UpdateMaskInput!) {
 - `replacedDate` is a `YYYY-MM-DD` date: the app formats a `LocalDate` with `ISO_LOCAL_DATE`.
 - `recurrenceDays` is an integer. The app sends a replacement and an interval change as separate calls, each with only the field it changes.
 - The allowed interval for each component type comes from `getFeatureMetadata.equipmentManagement.scheduleConfig` (`minRecurrenceDays`, `maxRecurrenceDays`, `recommendedRecurrenceDays`) in `GetEquipment`. The app shows equipment management only when `equipmentManagement.enabled` is true.
+- Both mutations were tested on one North American account on December 20, 2026, with the owner's approval. Each returns a list: `updateMask` the updated mask and `updateFlowGenerator` the updated device, with every component of it, not only the one changed.
+  - Setting `replacedDate` to an earlier date moved `dueDate` to that date plus `totalDays`. The other components were unchanged.
+  - Raising `recurrenceDays` by one moved `dueDate` a day later and set `totalDays` to the new value. Setting it back restored both.
+  - `GetEquipment` returned the same values as the mutation response straight afterwards.
+- On that account, `scheduleConfig` gave every component a maximum of 365 days and a minimum equal to its recommended interval. The minimum and recommended interval for a cushion depend on its `cushionType`.
 - A mask update needs `maskManufacturerName`, which the integration's `GetEquipment` subset does not select yet.
 - The myAir web client has none of these mutations. Its mutations are `updatePatient`, `clearNotifications`, `addFlowGeneratorV2`, `removeFgDevice`, `addMask`, `removeMask`, and `submitMaskAnswers`.
 
