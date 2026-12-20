@@ -476,7 +476,7 @@ class MyAirAuthSession:
             allow_redirects=False,
         ) as userinfo_res:
             _LOGGER.debug("[is_email_verified] userinfo_res: %s", userinfo_res)
-            userinfo_dict: MutableMapping[str, Any] = await userinfo_res.json()
+            userinfo_dict: Any = await userinfo_res.json()
             if not isinstance(userinfo_dict, MutableMapping):
                 raise ParsingError("Userinfo response is not an object")
             _LOGGER.debug("[is_email_verified] introspect_dict: %s", redact_dict(userinfo_dict))

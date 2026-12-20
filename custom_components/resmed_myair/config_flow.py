@@ -62,8 +62,17 @@ class IncompleteLoginError(IncompleteAccountError):
             error (IncompleteAccountError): Incomplete-account error raised during login.
             client (RESTClient): Client used for the login attempt.
         """
-        super().__init__(*error.args)
+        super().__init__(error, client)
+        self.error: IncompleteAccountError = error
         self.client: RESTClient = client
+
+    def __str__(self) -> str:
+        """Return the original error's message.
+
+        Returns:
+            str: Message from the incomplete-account error, without the client.
+        """
+        return str(self.error)
 
 
 async def get_device(
@@ -152,22 +161,14 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
         Returns:
             tuple[str, MyAirDevice | None]: Auth status and device data when auth
                 completed without MFA.
-
-        Raises:
-            IncompleteLoginError: When myAir reports account setup is incomplete.
         """
-        try:
-            status, device, self._client = await get_device(
-                self.hass,
-                self._data[CONF_USER_NAME],
-                self._data[CONF_PASSWORD],
-                self._data[CONF_REGION],
-                device_token,
-            )
-        except IncompleteLoginError as err:
-            # The email check must use this login's client, not one from an earlier attempt.
-            self._client = err.client
-            raise
+        status, device, self._client = await get_device(
+            self.hass,
+            self._data[CONF_USER_NAME],
+            self._data[CONF_PASSWORD],
+            self._data[CONF_REGION],
+            device_token,
+        )
         return status, device
 
     async def _async_verify_mfa_and_get_device(self) -> tuple[str, MyAirDevice]:
@@ -408,7 +409,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_abort_incomplete_account(
-        self, step: str, error: IncompleteAccountError
+        self, step: str, error: IncompleteAccountError, client: RESTClient
     ) -> ConfigFlowResult:
         """Abort setup with the most specific incomplete-account reason available.
 
@@ -416,27 +417,27 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
             step (str): Flow step where myAir reported incomplete account setup.
             error (IncompleteAccountError): Original incomplete-account exception
                 from the client.
+            client (RESTClient): Client whose login reported the incomplete account.
 
         Returns:
             ConfigFlowResult: Config-flow abort result for Home Assistant.
         """
-        if self._client:
-            try:
-                if not (await self._client.is_email_verified()):
-                    _LOGGER.error(
-                        "Account Setup Incomplete at %s. Email Address not verified. %s: %s",
-                        step,
-                        type(error).__name__,
-                        error,
-                    )
-                    return self.async_abort(reason="incomplete_account_verify_email")
-            except EMAIL_VERIFICATION_ERRORS as email_error:
-                _LOGGER.debug(
-                    "Unable to check email verification at %s. %s: %s",
+        try:
+            if not (await client.is_email_verified()):
+                _LOGGER.error(
+                    "Account Setup Incomplete at %s. Email Address not verified. %s: %s",
                     step,
-                    type(email_error).__name__,
-                    email_error,
+                    type(error).__name__,
+                    error,
                 )
+                return self.async_abort(reason="incomplete_account_verify_email")
+        except EMAIL_VERIFICATION_ERRORS as email_error:
+            _LOGGER.debug(
+                "Unable to check email verification at %s. %s: %s",
+                step,
+                type(email_error).__name__,
+                email_error,
+            )
         _LOGGER.error(
             "Account Setup Incomplete at %s. %s: %s",
             step,
@@ -488,8 +489,8 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
             except CONNECTION_ERRORS as e:
                 _LOGGER.error("Connection Error at async_step_user. %s: %s", type(e).__name__, e)
                 errors["base"] = "authentication_error"
-            except IncompleteAccountError as e:
-                return await self._async_abort_incomplete_account("async_step_user", e)
+            except IncompleteLoginError as e:
+                return await self._async_abort_incomplete_account("async_step_user", e, e.client)
 
         _LOGGER.info("Setting up ResMed myAir Integration Version: %s", VERSION)
         return self.async_show_form(
@@ -542,7 +543,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.error("Connection Error at verify_mfa. %s: %s", type(e).__name__, e)
                 errors["base"] = "mfa_error"
             except IncompleteAccountError as e:
-                return await self._async_abort_incomplete_account("verify_mfa", e)
+                return await self._async_abort_incomplete_account("verify_mfa", e, self._client)
 
         _LOGGER.info("Showing Verify MFA Form")
         return self._show_mfa_form("verify_mfa", errors)
@@ -608,8 +609,8 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
             except CONNECTION_ERRORS as e:
                 _LOGGER.error("Connection Error at reauth_confirm. %s: %s", type(e).__name__, e)
                 errors["base"] = "authentication_error"
-            except IncompleteAccountError as e:
-                return await self._async_abort_incomplete_account("reauth_confirm", e)
+            except IncompleteLoginError as e:
+                return await self._async_abort_incomplete_account("reauth_confirm", e, e.client)
 
         _LOGGER.debug("[async_step_reauth_confirm] initial data: %s", redact_dict(self._data))
         _LOGGER.info("Showing Reauth Confirm Form")
@@ -656,7 +657,9 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.error("Connection Error at reauth_verify_mfa. %s: %s", type(e).__name__, e)
                 errors["base"] = "mfa_error"
             except IncompleteAccountError as e:
-                return await self._async_abort_incomplete_account("reauth_verify_mfa", e)
+                return await self._async_abort_incomplete_account(
+                    "reauth_verify_mfa", e, self._client
+                )
 
         _LOGGER.info("Showing Reauth Verify MFA Form")
         return self._show_mfa_form("reauth_verify_mfa", errors)
@@ -701,8 +704,8 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
             except CONNECTION_ERRORS as e:
                 _LOGGER.error("Connection Error at reconfigure. %s: %s", type(e).__name__, e)
                 errors["base"] = "authentication_error"
-            except IncompleteAccountError as e:
-                return await self._async_abort_incomplete_account("reconfigure", e)
+            except IncompleteLoginError as e:
+                return await self._async_abort_incomplete_account("reconfigure", e, e.client)
 
         _LOGGER.info("Showing Reconfigure Form")
         return self.async_show_form(
@@ -754,7 +757,9 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
                 errors["base"] = "mfa_error"
             except IncompleteAccountError as e:
-                return await self._async_abort_incomplete_account("reconfigure_verify_mfa", e)
+                return await self._async_abort_incomplete_account(
+                    "reconfigure_verify_mfa", e, self._client
+                )
 
         _LOGGER.info("Showing Reconfigure Verify MFA Form")
         return self._show_mfa_form("reconfigure_verify_mfa", errors)
