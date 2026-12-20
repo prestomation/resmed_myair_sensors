@@ -340,10 +340,8 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             mismatch = observed != serial
             if mismatch and not self._device_mismatch:
                 _LOGGER.warning(
-                    "myAir reports CPAP device %s, but this entry is configured for %s. "
-                    "Withholding its data until myAir reports the configured device",
-                    observed,
-                    serial,
+                    "myAir reports a different CPAP device than this entry is configured for. "
+                    "Withholding its data until myAir reports the configured device"
                 )
             self._device_mismatch = mismatch
             issue_id = device_mismatch_issue_id(self.config_entry.entry_id)
