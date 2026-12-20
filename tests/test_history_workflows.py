@@ -19,7 +19,7 @@ from homeassistant.components.recorder.statistics import (
     validate_statistics,
 )
 from homeassistant.components.recorder.tasks import StatisticsTask
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -441,7 +441,7 @@ async def test_failed_statistics_import_is_retried_at_next_refresh(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
-async def test_usage_averages_are_unavailable_without_saved_history(
+async def test_usage_averages_are_unknown_without_saved_history(
     hass: HomeAssistant, records: list[dict[str, Any]]
 ) -> None:
     """Report no average before any Sleep Record has been saved.
@@ -462,7 +462,7 @@ async def test_usage_averages_are_unavailable_without_saved_history(
     )
     assert entity_id is not None
     state = hass.states.get(entity_id)
-    assert state is not None and state.state == STATE_UNAVAILABLE
+    assert state is not None and state.state == STATE_UNKNOWN
 
 
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")

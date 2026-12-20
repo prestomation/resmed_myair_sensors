@@ -2,7 +2,7 @@
 
 from unittest.mock import AsyncMock
 
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 import pytest
@@ -123,7 +123,7 @@ async def test_score_sensors_opt_in_and_follow_current_data_date(
     assert current_date is not None and current_date.state == "2026-06-02"
     for entity_id, expected in zip(
         [total_id, *component_ids],
-        ("0", "0", STATE_UNAVAILABLE, STATE_UNKNOWN, STATE_UNKNOWN),
+        ("0", "0", STATE_UNKNOWN, STATE_UNKNOWN, STATE_UNKNOWN),
         strict=True,
     ):
         state = hass.states.get(entity_id)

@@ -321,7 +321,7 @@ async def test_most_recent_sleep_date_sensor_multiple_updates(
         ),
     ],
 )
-async def test_sensor_becomes_unavailable_on_missing_data(
+async def test_sensor_value_is_unknown_on_missing_data(
     hass: MagicMock,
     coordinator: CoordinatorLike,
     sensor_class: type[object],
@@ -330,7 +330,7 @@ async def test_sensor_becomes_unavailable_on_missing_data(
     data_field: str,
     empty_value: object,
 ) -> None:
-    """Entities go unavailable when the backing payload disappears.
+    """Entities lose their value but stay available when the backing payload disappears.
 
     Args:
         hass (MagicMock): Home Assistant instance attached to the sensor.
@@ -346,7 +346,7 @@ async def test_sensor_becomes_unavailable_on_missing_data(
     sensor.entity_id = f"sensor.test_{key.replace(' ', '_').lower()}"
     sensor.async_write_ha_state = MagicMock()
     await sensor.async_added_to_hass()
-    assert sensor.available
+    assert sensor.native_value is not None
     device_snapshot, sleep_records = _coordinator_payload(coordinator)
     if data_field == "sleep_records":
         coordinator.data = coordinator_data(
@@ -359,7 +359,8 @@ async def test_sensor_becomes_unavailable_on_missing_data(
             sleep_records=sleep_records,
         )
     sensor._handle_coordinator_update()
-    assert not sensor.available
+    assert sensor.available
+    assert sensor.native_value is None
 
 
 @pytest.mark.asyncio
@@ -369,8 +370,6 @@ async def test_sensor_becomes_unavailable_on_missing_data(
         "key",
         "desc",
         "coordinator_data",
-        "expected_native_value",
-        "expected_available",
     ),
     [
         # MyAirSleepRecordSensor with empty sleep_records
@@ -379,8 +378,6 @@ async def test_sensor_becomes_unavailable_on_missing_data(
             "CPAP AHI Events Per Hour",
             SLEEP_RECORD_SENSOR_DESCRIPTIONS["CPAP AHI Events Per Hour"],
             {"sleep_records": []},
-            None,
-            False,
         ),
         # MyAirDeviceSensor with empty device dict
         (
@@ -388,8 +385,6 @@ async def test_sensor_becomes_unavailable_on_missing_data(
             "CPAP Sleep Data Last Collected",
             DEVICE_SENSOR_DESCRIPTIONS["CPAP Sleep Data Last Collected"],
             {"device": {}},
-            None,
-            False,
         ),
         # MyAirDeviceSensor with missing device key
         (
@@ -397,8 +392,6 @@ async def test_sensor_becomes_unavailable_on_missing_data(
             "CPAP Sleep Data Last Collected",
             DEVICE_SENSOR_DESCRIPTIONS["CPAP Sleep Data Last Collected"],
             {},
-            None,
-            False,
         ),
         # MyAirUsageSensor with empty sleep_records
         (
@@ -406,8 +399,6 @@ async def test_sensor_becomes_unavailable_on_missing_data(
             None,
             None,
             {"sleep_records": []},
-            None,
-            False,
         ),
         # MyAirMostRecentSleepDate with all sleep_records zero usage
         (
@@ -420,8 +411,6 @@ async def test_sensor_becomes_unavailable_on_missing_data(
                     {"startDate": "2024-06-02", "totalUsage": 0},
                 ]
             },
-            None,
-            False,
         ),
     ],
 )
@@ -431,11 +420,9 @@ async def test_sensor_handles_empty_or_missing_data(
     key: str | None,
     desc: object,
     coordinator_data: dict[str, object],
-    expected_native_value: object,
-    expected_available: bool,
     coordinator_factory: CoordinatorFactory,
 ) -> None:
-    """Entities remain safe when their coordinator payload is empty.
+    """Entities stay available without a value when their coordinator payload is empty.
 
     Args:
         hass (MagicMock): Home Assistant instance attached to the sensor.
@@ -443,8 +430,6 @@ async def test_sensor_handles_empty_or_missing_data(
         key (str | None): Entity key passed to raw sensors, when applicable.
         desc (object): Sensor description passed to raw sensors.
         coordinator_data (dict[str, object]): Empty or incomplete payload under test.
-        expected_native_value (object): Native value expected from the empty payload.
-        expected_available (bool): Whether the sensor should remain available.
         coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
     """
     coordinator = coordinator_factory(data=coordinator_data)
@@ -456,8 +441,8 @@ async def test_sensor_handles_empty_or_missing_data(
     sensor.entity_id = f"sensor.test_{sensor_class.__name__.lower()}"
     sensor.async_write_ha_state = MagicMock()
     await sensor.async_added_to_hass()
-    assert sensor.native_value == expected_native_value
-    assert sensor.available == expected_available
+    assert sensor.native_value is None
+    assert sensor.available
 
 
 @pytest.mark.asyncio
