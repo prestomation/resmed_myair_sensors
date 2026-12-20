@@ -342,7 +342,7 @@ async def test_time_in_apnea_stays_aligned_with_daily_sensors(
     timeline_query.return_value = _payload(None)
     await config_entry.runtime_data.async_refresh()
     assert hass.states.get(entity_id).state == STATE_UNKNOWN
-    assert timeline_query.await_args.kwargs["variables"]["startDate"] == "2026-01-09"
+    assert timeline_query.await_args.kwargs["variables"]["endDate"] == "2026-01-09"
 
     timeline_query.return_value = _payload([{"date": "2026-01-09", "totalSecondsInApnea": 0}])
     await config_entry.runtime_data.async_refresh()
@@ -541,4 +541,4 @@ async def test_nightly_timeline_sensor_exposes_current_date_timeline(
     assert state is not None
     assert state.state == "2026-01-09"
     assert "events" not in state.attributes
-    assert timeline_query.await_args.kwargs["variables"]["startDate"] == "2026-01-09"
+    assert timeline_query.await_args.kwargs["variables"]["endDate"] == "2026-01-09"

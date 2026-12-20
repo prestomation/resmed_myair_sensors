@@ -355,26 +355,29 @@ def async_import_sleep_record_statistics(
 def async_import_timeline_statistics(
     hass: HomeAssistant,
     serial_number: str,
-    timeline: MyAirNightlyTherapyTimeline,
+    timelines: Sequence[MyAirNightlyTherapyTimeline],
 ) -> None:
-    """Queue one night's time in apnea and event counts for Recorder.
+    """Queue each night's time in apnea and event counts for Recorder.
 
-    Event counts are left out when myAir did not supply reliable event lists, so a
-    count already saved for the night is kept.
+    Event counts are left out for a night when myAir did not supply reliable event
+    lists, so a count already saved for that night is kept.
 
     Args:
         hass (HomeAssistant): Home Assistant instance with Recorder access.
         serial_number (str): Configured CPAP Device serial used in statistic IDs.
-        timeline (MyAirNightlyTherapyTimeline): Timeline from the latest refresh.
+        timelines (Sequence[MyAirNightlyTherapyTimeline]): Timelines from the latest
+            refresh.
     """
-    night: dict[str, Any] = {
-        "startDate": timeline.assigned_date.isoformat(),
-        TIME_IN_APNEA_KEY: timeline.total_seconds_in_apnea,
-    }
-    if timeline.events is not None:
-        counts = Counter(event.event_type for event in timeline.events)
-        night |= {f"{event_type}Count": counts[event_type] for event_type in _EVENT_COUNT_NAMES}
-    records = [MyAirSleepRecord.from_api(night)]
+    records: list[MyAirSleepRecord] = []
+    for timeline in timelines:
+        night: dict[str, Any] = {
+            "startDate": timeline.assigned_date.isoformat(),
+            TIME_IN_APNEA_KEY: timeline.total_seconds_in_apnea,
+        }
+        if timeline.events is not None:
+            counts = Counter(event.event_type for event in timeline.events)
+            night |= {f"{event_type}Count": counts[event_type] for event_type in _EVENT_COUNT_NAMES}
+        records.append(MyAirSleepRecord.from_api(night))
     for statistic_desc in TIMELINE_STATISTICS.values():
         async_import_historical_statistics(
             hass,

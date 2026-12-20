@@ -80,6 +80,8 @@ The second capture repeated the same GraphQL operations and response fields. The
 
 The Android APK contains the `GetDailyTherapyData` operation. A live request using the integration's existing authentication and configured GraphQL host returned HTTP 200 without GraphQL errors. Passing the same calendar date for both variables returned one day's data for the tested night.
 
+Both dates are inclusive. On December 20, 2026, ranges of 7, 49, and 90 nights on one account each returned every night in a single response, in date order, with the same data for the latest night as a single-date request. The 49-night response was about 80 KB and the 90-night response about 141 KB. Every Sleep Record night in that test had usage, so how a range represents an unused night is unverified.
+
 ```graphql
 query GetDailyTherapyData($startDate: AWSDate!, $endDate: AWSDate!) {
   getPatientWrapper {

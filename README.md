@@ -89,7 +89,7 @@ To graph them:
 If you set **Period** to **Week** or **Month** instead, **Mean** is the nightly average, and **Min** and **Max** show the lowest and highest nights.
 
 * Nightly statistics start with about the last month of myAir data when you first install or upgrade to a version that has them. Older history stays in the sensor's own statistics.
-* To also save each night's time in apnea and its number of obstructive apneas, central apneas, and hypopneas, enable either the CPAP Time in Apnea or CPAP Nightly Timeline sensor. These four start with the latest night when you enable the sensor. Each refresh saves only the latest night, so a night is missed if a newer one arrives before it is saved.
+* To also save each night's time in apnea and its number of obstructive apneas, central apneas, and hypopneas, enable either the CPAP Time in Apnea or CPAP Nightly Timeline sensor. After you enable the sensor, these four are filled in for about the last month too. If myAir later adds or revises a night, they update too.
 * Usage counts a night without a Sleep Record as zero hours, like the usage averages. The other metrics skip it.
 * Nights before your first saved night stay empty in the graph, but the usage averages count them as zero.
 * If Home Assistant is offline for more than about a month, the older nights it missed stay empty.

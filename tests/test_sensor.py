@@ -75,7 +75,7 @@ async def test_sensors_publish_the_latest_sleep_record(
     monkeypatch.setattr(RESTClient, "connect", AsyncMock())
     monkeypatch.setattr(RESTClient, "get_user_device_data", AsyncMock(return_value=device))
     monkeypatch.setattr(RESTClient, "get_sleep_records", get_sleep_records)
-    monkeypatch.setattr(RESTClient, "get_nightly_therapy_timeline", AsyncMock(return_value=None))
+    monkeypatch.setattr(RESTClient, "get_nightly_therapy_timelines", AsyncMock(return_value=()))
     entry = myair_entry()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)

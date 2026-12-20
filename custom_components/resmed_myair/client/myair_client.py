@@ -94,6 +94,19 @@ class MyAirClient(ABC):
         """
 
     @abstractmethod
+    async def get_nightly_therapy_timelines(
+        self, start_date: date, end_date: date
+    ) -> tuple[MyAirNightlyTherapyTimeline, ...]:
+        """Fetch the timelines for a range of myAir-assigned dates.
+
+        Args:
+            start_date (date): First assigned date to include.
+            end_date (date): Last assigned date to include.
+
+        Returns:
+            tuple[MyAirNightlyTherapyTimeline, ...]: Timelines myAir has for those dates.
+        """
+
     async def get_nightly_therapy_timeline(
         self, assigned_date: date
     ) -> MyAirNightlyTherapyTimeline | None:
@@ -105,3 +118,5 @@ class MyAirClient(ABC):
         Returns:
             MyAirNightlyTherapyTimeline | None: The matching timeline, if present.
         """
+        timelines = await self.get_nightly_therapy_timelines(assigned_date, assigned_date)
+        return next(iter(timelines), None)
