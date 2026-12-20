@@ -34,6 +34,8 @@ from .const import (
     EVENTS_PER_HOUR,
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     MAX_HISTORY_DAYS,
+    SCORE_COMPONENT_NAMES,
+    SLEEP_RECORD_INDEX_FIELDS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
     TIME_IN_APNEA_KEY,
     USAGE_KEY,
@@ -72,9 +74,10 @@ def _record_number(field: str) -> Callable[[Mapping[str, Any]], float | int | No
 
     Returns:
         Callable[[Mapping[str, Any]], float | int | None]: Reader returning the
-            field as a Recorder-compatible number, or ``None``.
+            field as a Recorder-compatible number, or ``None`` when the sensor
+            would reject the value.
     """
-    return lambda record: _coerce_stat_number(record.get(field))
+    return lambda record: _coerce_stat_number(MyAirSleepRecord.from_api(record).native_value(field))
 
 
 def _usage_hours(record: Mapping[str, Any]) -> float | None:
@@ -93,9 +96,11 @@ def _usage_hours(record: Mapping[str, Any]) -> float | None:
 # Unit class and rounding for each nightly field imported as a statistic.
 _STATISTIC_OPTIONS: Mapping[str, tuple[str | None, int | None]] = {
     "ahi": (None, 2),
+    **dict.fromkeys(SLEEP_RECORD_INDEX_FIELDS, (None, 2)),
     "maskPairCount": (None, None),
     "leakPercentile": (VolumeFlowRateConverter.UNIT_CLASS, 1),
     "sleepScore": (None, None),
+    **dict.fromkeys(SCORE_COMPONENT_NAMES, (None, None)),
 }
 
 # Nightly statistics imported for every entry, keyed by sensor key. Each name matches
