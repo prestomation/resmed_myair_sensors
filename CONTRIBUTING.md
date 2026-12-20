@@ -70,9 +70,9 @@ checks that exactly one test plugin is installed, that the plugin pins the insta
 Home Assistant and that the release meets the `hacs.json` minimum, then prints the
 Python, Home Assistant and test plugin versions.
 
-Dependabot pull requests run both jobs but do not post a coverage comment. For pull
-requests from other bots or labeled `dependencies`, both check names are reported without
-running tests.
+Pull requests from Dependabot and `prek-autoupdate-bot` run both jobs but do not post a
+coverage comment. For pull requests from other bots or labeled `dependencies`, both check
+names are reported without running tests.
 
 Import Home Assistant test plugin helpers such as `MockConfigEntry` from `tests.common`
 so the tests work with either plugin. To reproduce the job locally, run the workflow's

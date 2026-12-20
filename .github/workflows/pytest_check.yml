@@ -19,9 +19,10 @@ jobs:
       pull-requests: read
     env:
       # Keep both check names on skipped pull requests by gating the steps. Dependabot
-      # pull requests run the tests so dependency updates are tested before merging.
+      # and prek update pull requests run the tests before merging.
       RUN_TESTS: >-
         ${{ github.event_name != 'pull_request' ||
+          github.event.pull_request.user.login == 'prek-autoupdate-bot' ||
           github.event.pull_request.user.login == 'dependabot[bot]' ||
           !(contains(github.event.pull_request.labels.*.name, 'dependencies') ||
           github.event.pull_request.user.type == 'Bot') }}
@@ -103,10 +104,14 @@ jobs:
         run: .venv/bin/python -m pytest
 
       - name: Generate coverage comment data
+        # Keep tests running for update and release PRs without posting coverage.
         if: >-
           env.RUN_TESTS == 'true' &&
-          matrix.ha-version == 'current' && github.event_name == 'pull_request' &&
-          github.event.pull_request.user.login != 'dependabot[bot]'
+          matrix.ha-version == 'current' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.user.login != 'prek-autoupdate-bot' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          !startsWith(github.event.pull_request.head.ref, 'release-please--')
         id: coverage_comment
         uses: py-cov-action/python-coverage-comment-action@v4.7
         with:
