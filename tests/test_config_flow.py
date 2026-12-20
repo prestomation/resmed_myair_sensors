@@ -204,6 +204,27 @@ async def test_setup_creates_entry(hass: HomeAssistant, myair: SimpleNamespace, 
     assert myair.connect.call_args.kwargs == {"initial": True}
 
 
+@login_or_mfa
+async def test_setup_rejects_configured_device(
+    hass: HomeAssistant, myair: SimpleNamespace, mfa: bool
+) -> None:
+    """Keep the existing entry when its device is added a second time.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the flow.
+        myair (SimpleNamespace): Simulated myAir account.
+        mfa (bool): Whether myAir asks for an MFA code.
+    """
+    entry = _add_entry(hass)
+
+    result = await _submit(hass, myair, SOURCE_USER, mfa=mfa)
+
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "already_configured")
+    assert hass.config_entries.async_entries(DOMAIN) == [entry]
+    assert entry.data == _STORED_DATA
+    myair.setup_entry.assert_not_awaited()
+
+
 @pytest.mark.parametrize("unique_id", ["SN123", None], ids=["same-device", "legacy-entry"])
 @login_or_mfa
 @update_sources

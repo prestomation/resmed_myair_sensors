@@ -33,7 +33,7 @@ from custom_components.resmed_myair import (
     recorder as recorder_module,
 )
 from custom_components.resmed_myair.client.rest_client import RESTClient
-from custom_components.resmed_myair.const import DOMAIN
+from custom_components.resmed_myair.const import DOMAIN, MAX_HISTORY_DAYS
 from custom_components.resmed_myair.coordinator import sleep_history_store
 from custom_components.resmed_myair.models import MyAirSleepRecord
 from custom_components.resmed_myair.recorder import (
@@ -393,6 +393,29 @@ async def test_usage_averages_cover_calendar_days_of_saved_history(
     # add February 20 only: 20 hours over 30 days. Missing nights and the
     # February 28 record without usage count as zero.
     assert averages == {7: ("1.71", "mdi:calendar-week"), 30: ("0.67", "mdi:calendar-month")}
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "myair", "import_statistics")
+async def test_full_history_drops_the_oldest_night(
+    hass: HomeAssistant, records: list[dict[str, Any]]
+) -> None:
+    """Replace the oldest saved night when a refresh adds one to a full history.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        records (list[dict[str, Any]]): Sleep Records returned at each refresh.
+    """
+    nights = [
+        {"startDate": (date(2025, 1, 1) + timedelta(days=day)).isoformat(), "totalUsage": day}
+        for day in range(MAX_HISTORY_DAYS + 1)
+    ]
+    entry = _entry(hass)
+    records[:] = nights[:-1]
+    await _setup(hass, entry)
+    records[:] = nights[-1:]
+    await _force_poll(hass)
+
+    assert entry.runtime_data.sleep_history == nights[1:]
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")

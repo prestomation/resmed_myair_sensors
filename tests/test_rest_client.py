@@ -427,7 +427,6 @@ _UNAUTHORIZED = {"errorInfo": {"errorType": "unauthorized", "errorCode": "401"}}
     [
         ("authn", False, _UNAUTHORIZED, AuthenticationError, "unauthorized: 401"),
         ("gql_query", True, _UNAUTHORIZED, AuthenticationError, "unauthorized: 401"),
-        ("gql_query", False, _UNAUTHORIZED, StaleSessionError, "unauthorized: 401"),
         (
             "gql_query",
             False,
@@ -450,7 +449,6 @@ _UNAUTHORIZED = {"errorInfo": {"errorType": "unauthorized", "errorCode": "401"}}
     ids=[
         "login-unauthorized",
         "setup-unauthorized",
-        "refresh-unauthorized",
         "incomplete-account",
         "other-bad-request",
         "message-only",
@@ -703,6 +701,23 @@ async def test_malformed_data_is_not_mistaken_for_a_stale_session(
         await getattr(client, method)(*arguments)
 
     assert type(err.value) is error
+
+
+@pytest.mark.parametrize("method", ["get_user_device_data", "get_sleep_records"])
+async def test_unauthorized_refresh_reports_a_stale_session(
+    myair: _MyAir, client: RESTClient, method: str
+) -> None:
+    """Let the coordinator sign in again when a login expires between refreshes.
+
+    Args:
+        myair (_MyAir): Scripted myAir endpoints.
+        client (RESTClient): Client under test.
+        method (str): Client method the coordinator calls at each refresh.
+    """
+    myair.replies["graphql"] = {"errors": [_UNAUTHORIZED]}
+
+    with pytest.raises(StaleSessionError, match="unauthorized: 401"):
+        await getattr(client, method)()
 
 
 @pytest.mark.parametrize(

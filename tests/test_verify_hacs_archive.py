@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import stat
 import struct
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -50,8 +52,8 @@ def _archive(
             output.writestr(name, contents)
 
 
-def test_verify_archive_accepts_a_real_zip_artifact(tmp_path: Path) -> None:
-    """Accept a normal integration archive produced for the release tag.
+def test_release_command_fails_only_for_a_bad_archive(tmp_path: Path) -> None:
+    """Exit with an error that stops the release workflow when the archive is bad.
 
     Args:
         tmp_path (Path): Temporary test directory.
@@ -59,8 +61,19 @@ def test_verify_archive_accepts_a_real_zip_artifact(tmp_path: Path) -> None:
     archive = tmp_path / "integration.zip"
     _archive(archive)
 
-    archive_verifier.verify_archive(str(archive), RELEASE_TAG)
-    assert archive_verifier.main([str(archive), RELEASE_TAG]) == 0
+    valid, bad = (
+        subprocess.run(
+            [sys.executable, SCRIPT_PATH, archive, version],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        for version in (RELEASE_TAG, "v1.2.4")
+    )
+
+    assert (valid.returncode, valid.stderr) == (0, "")
+    assert bad.returncode != 0
+    assert "Archive manifest version does not match" in bad.stderr
 
 
 def test_verify_archive_accepts_release_please_version_marker(tmp_path: Path) -> None:
