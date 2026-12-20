@@ -38,7 +38,7 @@ async def test_async_custom_equivalent_units_maps_mask_leak_entities(hass: HomeA
     """
     registry = er.async_get(hass)
     mask_leak, *_ = [
-        registry.async_get_or_create("sensor", platform, f"{platform}_SN123_{key}").entity_id
+        registry.async_get_or_create("sensor", platform, f"{DOMAIN}_SN123_{key}").entity_id
         for platform, key in (
             (DOMAIN, "leakPercentile"),
             (DOMAIN, "usage"),
