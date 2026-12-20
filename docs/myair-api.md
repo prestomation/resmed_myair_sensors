@@ -6,7 +6,7 @@ This maintainer reference records a live integration smoke test, two Firefox cap
 
 | Observed in | URL |
 | --- | --- |
-| Integration configuration for North America, Australia, and Asia | `https://graphql.myair-prd.dht.live/graphql` |
+| Integration configuration for Americas and Asia-Pacific | `https://graphql.myair-prd.dht.live/graphql` |
 | Integration configuration for Europe | `https://graphql.hyperdrive.resmed.eu/graphql` |
 | Signed-in Firefox web client and observed iOS connection | `https://graphql.prd.hyperdrive.myair.resmed.com/graphql` |
 
@@ -16,7 +16,7 @@ The Firefox host returned HTTP 200 for all five captured operations. An authenti
 
 | Route | OAuth redirect URL configured in the integration | OpenID issuer configured in the integration |
 | --- | --- | --- |
-| North America, Australia, and Asia (`NA`) | `https://myair.resmed.com` | `https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297` |
+| Americas and Asia-Pacific (`NA`) | `https://myair.resmed.com` | `https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297` |
 | Europe (`EU`) | `https://myair.resmed.eu` | `https://id.resmed.eu/oauth2/aus2uznux2sYKTsEg417` |
 
 Public OpenID discovery returned HTTP 200 for both configured issuers and for these additional issuer URLs on the Android app's production identity host. Authentication through the alternate host was outside the test.
@@ -38,13 +38,13 @@ The [region configuration](../custom_components/resmed_myair/client/regions.py) 
 
 ### Additional markets
 
-The integration's [setup form](../custom_components/resmed_myair/config_flow.py) exposes North America, Australia, and Asia, and Europe with email MFA. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) distinguish availability of the web and mobile clients.
+The integration's [setup form](../custom_components/resmed_myair/config_flow.py) offers two regions: Americas and Asia-Pacific, and Europe with email MFA. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) distinguish availability of the web and mobile clients.
 
 The separate [myAir Asia app](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) (`com.resmed.myair.apac`) serves Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, and Vietnam. It uses the `NA` route's servers, as described in [myAir Asia](#myair-asia).
 
-| Markets not named in the setup form | Expected option | Evidence and current limits |
+| Untested markets | Expected option | Evidence and current limits |
 | --- | --- | --- |
-| New Zealand, Argentina, Brazil, Chile, Colombia, Mexico | North America, Australia, and Asia (`NA`) | ResMed groups these with Australia and the US for web and mobile app availability. They use the global app, whose only non-European production identity environment is the `NA` route's. No account from these markets was authenticated in this investigation. |
+| New Zealand, Argentina, Brazil, Chile, Colombia, Mexico | Americas and Asia-Pacific (`NA`) | ResMed groups these with Australia and the US for web and mobile app availability. They use the global app, whose only non-European production identity environment is the `NA` route's. No account from these markets was authenticated in this investigation. |
 | South Africa | Europe (`EU`) | ResMed lists web and app availability in its Europe group. The integration's Europe route was outside this investigation's live tests. |
 
 ### myAir Asia
