@@ -155,6 +155,7 @@ async def test_login_uses_the_accounts_region(myair: _MyAir, region: str, config
     headers = myair.requests[-1][2]["headers"]
     assert headers["Authorization"] == "Bearer access-token"
     assert (headers["rmdproduct"], headers["rmdcountry"]) == (config.product, "US")
+    assert myair.requests[1][2]["params"]["sessionToken"] == "session-token"
 
 
 @pytest.mark.parametrize(
@@ -182,7 +183,8 @@ async def test_connect_reuses_only_an_active_token(
     myair.requests.clear()
     myair.replies["introspect"] = {"active": active}
 
-    assert await client.connect(force=force) == AUTHN_SUCCESS
+    # Callers such as the coordinator refresh omit ``force``, so its default must not force a login.
+    assert await (client.connect(force=True) if force else client.connect()) == AUTHN_SUCCESS
 
     assert myair.endpoints() == expected
 
@@ -282,7 +284,10 @@ async def test_mfa_login_keeps_secrets_out_of_debug_logs(
     """
     client = RESTClient(_CONFIG, myair.session)
     myair.replies["authn"] = {"status": AUTH_NEEDS_MFA, "stateToken": "state-token"}
-    myair.replies["verify"] |= {"_embedded": {"verification": {"passCode": "nested-code"}}}
+    myair.replies["verify"] |= {
+        "sessionToken": "mfa-session-token",
+        "_embedded": {"verification": {"passCode": "nested-code"}},
+    }
     myair.cookies = ["DT=rotated-cookie; Path=/", "sid=sid-cookie; Path=/"]
 
     with caplog.at_level(logging.DEBUG):
@@ -292,12 +297,14 @@ async def test_mfa_login_keeps_secrets_out_of_debug_logs(
     assert myair.requests[2][2]["json"] == {"passCode": "654321", "stateToken": "state-token"}
     assert client.device_token == "rotated-cookie"
     assert "Changing Device Token" in caplog.text
+    assert myair.requests[3][2]["params"]["sessionToken"] == "mfa-session-token"
     for secret in (
         "account-password",
         "654321",
         "nested-code",
         "state-token",
         "session-token",
+        "mfa-session-token",
         "auth-code",
         "code_verifier",
         "access-token",

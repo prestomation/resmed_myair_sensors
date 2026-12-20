@@ -13,7 +13,7 @@ import pytest
 from custom_components.resmed_myair.client.graphql import MyAirGraphQLClient
 from custom_components.resmed_myair.client.myair_client import ParsingError
 from custom_components.resmed_myair.client.rest_client import RESTClient
-from custom_components.resmed_myair.const import DOMAIN, NIGHTLY_TIMELINE_KEY
+from custom_components.resmed_myair.const import DOMAIN, NIGHTLY_TIMELINE_KEY, TIME_IN_APNEA_KEY
 from custom_components.resmed_myair.models import MyAirDevice, MyAirSleepRecord
 from tests.common import MockConfigEntry, myair_entry
 
@@ -65,7 +65,8 @@ def _device(serial: str) -> MyAirDevice:
         {
             "serialNumber": serial,
             "localizedName": f"CPAP {serial}",
-            "fgDeviceManufacturerName": "ResMed",
+            "fgDeviceManufacturerName": f"ResMed {serial}",
+            "deviceType": f"AirSense {serial}",
             "lastSleepDataReportTime": "2026-01-09T06:00:00+00:00",
         }
     )
@@ -175,15 +176,18 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     await _setup(hass, entry)
     registry = er.async_get(hass)
     sensors = _sensors(hass, entry)
-    for key in (NIGHTLY_TIMELINE_KEY, "usageAverage7", "usageAverage30"):
+    for key in (NIGHTLY_TIMELINE_KEY, TIME_IN_APNEA_KEY, "usageAverage7", "usageAverage30"):
         registry.async_update_entity(sensors[f"{DOMAIN}_{_ORIGINAL}_{key}"], disabled_by=None)
     await _setup(hass, entry)
     assert _state(hass, entry, NIGHTLY_TIMELINE_KEY) == _DATE
+    assert _state(hass, entry, TIME_IN_APNEA_KEY) == "8"
     assert _state(hass, entry, "ahi") == "0.6"
     assert _state(hass, entry, "usage") == "7.0"
     # One 7-hour night; the other days of each window count as zero.
     assert _state(hass, entry, "usageAverage7") == "1.0"
     assert _state(hass, entry, "usageAverage30") == "0.23"
+    device_id = registry.async_get(sensors[f"{DOMAIN}_{_ORIGINAL}_ahi"]).device_id
+    assert device_id is not None
     myair.sleep_records.reset_mock()
     myair.timeline.reset_mock()
 
@@ -239,6 +243,11 @@ async def test_replacement_device_withholds_every_sensor_until_the_configured_de
     myair.sleep_records.assert_not_awaited()
     myair.timeline.assert_not_awaited()
     assert _mismatch_issue(hass, entry) is not None
+    # The sensors stay on the original device, which the replacement never rewrote.
+    assert registry.async_get(sensors[f"{DOMAIN}_{_ORIGINAL}_ahi"]).device_id == device_id
+    original = dr.async_get(hass).async_get(device_id)
+    assert original.manufacturer == f"ResMed {_ORIGINAL}"
+    assert original.model == f"AirSense {_ORIGINAL}"
 
     myair.device = _device(_ORIGINAL)
     await entry.runtime_data.async_refresh()
@@ -317,12 +326,19 @@ async def test_legacy_entry_keeps_its_registered_serial(hass: HomeAssistant, mya
     entry = _entry(hass, unique_id=None)
     await _setup(hass, entry)
     sensors = _sensors(hass, entry)
+    er.async_get(hass).async_update_entity(
+        sensors[f"{DOMAIN}_{_ORIGINAL}_{TIME_IN_APNEA_KEY}"], disabled_by=None
+    )
+    await _setup(hass, entry)
     assert _state(hass, entry, "ahi") == "0.6"
 
-    # The serial learned from the first refresh survives a later missing device payload.
+    # The serial learned from the first refresh survives a later missing device payload,
+    # and the timeline is still requested without a device payload.
     myair.device = ParsingError("Device unavailable")
     await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
     assert _state(hass, entry, "ahi") == "0.6"
+    assert _state(hass, entry, TIME_IN_APNEA_KEY) == "8"
 
     myair.device = _device(_REPLACEMENT)
     await _setup(hass, entry)

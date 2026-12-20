@@ -142,9 +142,9 @@ async def test_sensors_publish_the_latest_sleep_record(
     assert {states[key] for key in ("leakScore", "sleepScore")} == {STATE_UNAVAILABLE}
 
     for usage, state in (
+        ({}, STATE_UNAVAILABLE),
         ({"totalUsage": 10}, "0.17"),
         ({"totalUsage": -10}, "0.0"),
-        ({}, STATE_UNAVAILABLE),
     ):
         report({"startDate": "2024-06-03", **usage})
         await entry.runtime_data.async_refresh()
