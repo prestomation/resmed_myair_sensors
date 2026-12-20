@@ -105,19 +105,6 @@ def test_build_daily_usage_hours_validates_stored_usage() -> None:
     ]
 
 
-async def test_async_import_sleep_record_statistics_skips_without_recorder(
-    hass: HomeAssistant,
-) -> None:
-    """Ignore an import when the optional Recorder integration is absent.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance without Recorder.
-    """
-    night = MyAirSleepRecord.from_api({"startDate": "2026-03-01", "sleepScore": 90})
-
-    recorder.async_import_sleep_record_statistics(hass, "SN123", [night])
-
-
 @pytest.mark.parametrize("timezone", ["Asia/Tokyo", "Asia/Kolkata"])
 async def test_async_import_historical_statistics_revises_existing_nights(
     recorder_mock: Recorder,

@@ -70,18 +70,8 @@ def myair(monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]) -> Non
         monkeypatch (pytest.MonkeyPatch): Patch manager for the myAir responses.
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
     """
-
-    async def gql_query(*args: object, **kwargs: object) -> dict[str, Any]:
-        """Return the canned myAir GraphQL response for any query.
-
-        Args:
-            *args (object): Positional arguments from the client call, ignored.
-            **kwargs (object): Keyword arguments from the client call, ignored.
-
-        Returns:
-            dict[str, Any]: GraphQL payload with one device and the seeded Sleep Records.
-        """
-        return {
+    query = AsyncMock(
+        side_effect=lambda *_: {
             "data": {
                 "getPatientWrapper": {
                     "fgDevices": [{"serialNumber": _SERIAL, "localizedName": "Bedroom CPAP"}],
@@ -90,9 +80,9 @@ def myair(monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]) -> Non
                 }
             }
         }
-
+    )
     monkeypatch.setattr(RESTClient, "connect", AsyncMock())
-    monkeypatch.setattr(RESTClient, "_gql_query", gql_query)
+    monkeypatch.setattr(RESTClient, "_gql_query", query)
 
 
 @pytest.fixture

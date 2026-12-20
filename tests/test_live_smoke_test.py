@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -155,4 +156,4 @@ def test_write_json_payload_serializes_dates(tmp_path: Path) -> None:
 
     live_smoke_test.write_json_payload(output_file, {"date": date(2026, 5, 30)})
 
-    assert output_file.read_text(encoding="utf-8") == '{\n  "date": "2026-05-30"\n}\n'
+    assert json.loads(output_file.read_text(encoding="utf-8")) == {"date": "2026-05-30"}

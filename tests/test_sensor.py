@@ -1,7 +1,6 @@
 """Sensor tests for registration, published values, and availability."""
 
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock
 
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -11,12 +10,7 @@ import pytest
 
 from custom_components.resmed_myair.client.rest_client import RESTClient
 from custom_components.resmed_myair.const import DOMAIN
-from custom_components.resmed_myair.models import (
-    MyAirCoordinatorData,
-    MyAirDevice,
-    MyAirSleepRecord,
-)
-from custom_components.resmed_myair.sensor import MyAirUsageSensor
+from custom_components.resmed_myair.models import MyAirDevice, MyAirSleepRecord
 from tests.common import MockConfigEntry, myair_entry
 
 
@@ -147,35 +141,18 @@ async def test_sensors_publish_the_latest_sleep_record(
     }
     assert {states[key] for key in ("leakScore", "sleepScore")} == {STATE_UNAVAILABLE}
 
+    for usage, state in (
+        ({"totalUsage": 10}, "0.17"),
+        ({"totalUsage": -10}, "0.0"),
+        ({}, STATE_UNAVAILABLE),
+    ):
+        report({"startDate": "2024-06-03", **usage})
+        await entry.runtime_data.async_refresh()
+        assert _states(hass, entry)["usage"] == (state, "h")
+
     report()
     await entry.runtime_data.async_refresh()
     states = {key: state for key, (state, _) in _states(hass, entry).items()}
     assert {states[key] for key in ("ahi", "usage", "startDate", "mostRecentSleepDate")} == {
         STATE_UNAVAILABLE
     }
-
-
-@pytest.mark.parametrize(
-    ("record", "available", "hours"),
-    [({}, False, None), ({"totalUsage": 10}, True, 0.17), ({"totalUsage": -10}, True, 0.0)],
-    ids=["missing", "rounded", "negative"],
-)
-def test_usage_hours(
-    monkeypatch: pytest.MonkeyPatch, record: dict[str, int], available: bool, hours: float | None
-) -> None:
-    """Round usage to hours, clamp negative values, and report missing usage as unavailable.
-
-    Args:
-        monkeypatch (pytest.MonkeyPatch): Patch manager that skips the state write.
-        record (dict[str, int]): Raw Sleep Record reported by myAir.
-        available (bool): Expected availability.
-        hours (float | None): Expected native value.
-    """
-    data = MyAirCoordinatorData(sleep_records=(MyAirSleepRecord.from_api(record),))
-    coordinator = SimpleNamespace(data=data, config_entry=myair_entry())
-    sensor = MyAirUsageSensor(cast("Any", coordinator))
-    monkeypatch.setattr(sensor, "async_write_ha_state", lambda: None)
-
-    sensor._handle_coordinator_update()
-
-    assert (sensor.available, sensor.native_value) == (available, hours)
