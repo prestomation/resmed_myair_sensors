@@ -3,7 +3,7 @@
 from asyncio import Lock, timeout
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import logging
 from typing import Any
 
@@ -32,12 +32,19 @@ from .client.myair_client import (
 from .const import (
     DEFAULT_UPDATE_RATE_MIN,
     DOMAIN,
+    EQUIPMENT_KEY_PREFIX,
     HISTORY_STORE_VERSION,
     MAX_HISTORY_DAYS,
     OUTAGE_RETRY_MARGIN_SEC,
     TIMELINE_SENSOR_KEYS,
 )
-from .models import MyAirCoordinatorData, MyAirDevice, MyAirNightlyTherapyTimeline, MyAirSleepRecord
+from .models import (
+    MyAirCoordinatorData,
+    MyAirDevice,
+    MyAirEquipmentComponent,
+    MyAirNightlyTherapyTimeline,
+    MyAirSleepRecord,
+)
 from .recorder import (
     async_get_sleep_history_from_recorder,
     async_import_sleep_record_statistics,
@@ -51,7 +58,11 @@ _TIMELINE_TIMEOUT_SECONDS = 20
 # Nights requested at a refresh that returned the same Sleep Records as the last full
 # import. A week picks up later timeline changes in a small response.
 _TIMELINE_REFRESH_NIGHTS = 7
+_EQUIPMENT_TIMEOUT_SECONDS = 20
+# Replacement schedules are counted in days, so most refreshes reuse the last response.
+_EQUIPMENT_INTERVAL = timedelta(hours=6)
 _PROVISIONAL_MARKER = "entry-"
+# Errors an optional request can raise without failing the refresh.
 TIMELINE_REQUEST_ERRORS = (
     AuthenticationError,
     ClientError,
@@ -137,6 +148,10 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         self._imported_timelines: dict[date, MyAirNightlyTherapyTimeline] = {}
         # Sleep Records whose nights all had their timelines requested and imported.
         self._timeline_sleep_records: tuple[MyAirSleepRecord, ...] | None = None
+        self._equipment: tuple[MyAirEquipmentComponent, ...] = ()
+        self._equipment_fetched_at: datetime | None = None
+        self._equipment_discovery_date: date | None = None
+        self._equipment_forced: bool = False
         self._client_lock = Lock()
         self._serial: str | None = config_entry.unique_id
         self._adopted_serial: str | None = None
@@ -275,7 +290,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         latest = data.latest_sleep_record
         if latest and latest.start_date and self._timeline_sensor_enabled():
             timeline = await self._async_update_timelines(sleep_records, latest.start_date)
-            return replace(data, nightly_timeline=timeline)
+            data = replace(data, nightly_timeline=timeline)
+        if self._serial:
+            data = replace(data, equipment=await self._async_get_equipment(self._serial))
         return data
 
     async def _async_update_timelines(
@@ -317,6 +334,66 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                 self._timeline_sleep_records = sleep_records
             return next((item for item in timelines if item.assigned_date == latest), None)
         return None
+
+    async def async_force_poll(self) -> None:
+        """Refresh now, requesting equipment data even if it was fetched recently."""
+        self._equipment_forced = True
+        await self.async_refresh()
+
+    async def _async_get_equipment(self, serial: str) -> tuple[MyAirEquipmentComponent, ...]:
+        """Return equipment data, requesting it only when an entity needs it.
+
+        While any equipment sensor is enabled, the data is requested again after a
+        few hours, on a new day, or by a force poll. While none is registered, it is
+        requested at most once a day so that the sensors can be created.
+
+        Args:
+            serial (str): Serial of the Configured CPAP Device.
+
+        Returns:
+            tuple[MyAirEquipmentComponent, ...]: Components from the latest response.
+                Empty when nothing was received today for an enabled sensor.
+        """
+        now = dt_util.utcnow()
+        today = dt_util.as_local(now).date()
+        fetched_at = self._equipment_fetched_at
+        fetched_today = fetched_at is not None and dt_util.as_local(fetched_at).date() == today
+        forced = self._equipment_forced
+        self._equipment_forced = False
+
+        prefix = sensor_unique_id(self.config_entry.entry_id, serial, EQUIPMENT_KEY_PREFIX)
+        registered = [
+            entry
+            for entry in er.async_entries_for_config_entry(
+                er.async_get(self.hass), self.config_entry.entry_id
+            )
+            if entry.domain == "sensor" and entry.unique_id.startswith(prefix)
+        ]
+        if registered:
+            if all(entry.disabled for entry in registered):
+                return self._equipment
+            if (
+                fetched_at is not None
+                and fetched_today
+                and now - fetched_at < _EQUIPMENT_INTERVAL
+                and not forced
+            ):
+                return self._equipment
+        elif self._equipment_discovery_date == today and not forced:
+            return self._equipment
+
+        self._equipment_discovery_date = today
+        try:
+            async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
+                self._equipment = await self.myair_client.get_equipment(serial)
+        except TIMELINE_REQUEST_ERRORS as err:
+            _LOGGER.debug("Equipment lookup failed: %s", type(err).__name__)
+            # Yesterday's countdown would be wrong today.
+            if not fetched_today:
+                self._equipment = ()
+        else:
+            self._equipment_fetched_at = now
+        return self._equipment
 
     def _import_statistics(self, sleep_records: tuple[MyAirSleepRecord, ...]) -> None:
         """Queue this refresh's Sleep Records for Recorder statistics.

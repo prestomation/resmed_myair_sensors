@@ -12,7 +12,7 @@ from typing import Any, Self
 
 from homeassistant.util.json import JsonObjectType
 
-from .const import SCORE_COMPONENT_NAMES, SLEEP_RECORD_INDEX_FIELDS
+from .const import EQUIPMENT_KEY_PREFIX, SCORE_COMPONENT_NAMES, SLEEP_RECORD_INDEX_FIELDS
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -340,6 +340,122 @@ class MyAirNightlyTherapyTimeline:
 
 
 @dataclass(frozen=True, slots=True)
+class MyAirEquipmentComponent:
+    """Replacement schedule of one CPAP or mask component registered in myAir.
+
+    Attributes:
+        key (str): Sensor key built from myAir's component type, plus the mask code
+            for a mask component. It contains no underscores and does not depend on
+            display names or list order.
+        name (str): Display name from myAir, including the mask name for a mask component.
+        remaining_days (int | None): Days left before myAir's replacement due date.
+        due_date (date | None): Date myAir says the component is due for replacement.
+        total_days (int | None): Length of the replacement schedule in days.
+    """
+
+    key: str
+    name: str
+    remaining_days: int | None
+    due_date: date | None
+    total_days: int | None
+
+
+def _whole_days(raw: object) -> int | None:
+    """Validate a day count from a replacement schedule.
+
+    Args:
+        raw (object): Day count reported by myAir, which may be negative when overdue.
+
+    Returns:
+        int | None: The day count, or None for missing or invalid values.
+    """
+    return raw if type(raw) is int else None
+
+
+def _equipment_components(
+    raw_components: object, mask: Mapping[str, Any] | None = None
+) -> list[MyAirEquipmentComponent]:
+    """Parse the component list of the CPAP device or of one mask.
+
+    Components without a type are skipped because they cannot be identified
+    between refreshes.
+
+    Args:
+        raw_components (object): Component list from myAir.
+        mask (Mapping[str, Any] | None): Mask that owns the components, or None for
+            the CPAP device.
+
+    Returns:
+        list[MyAirEquipmentComponent]: Components in the order myAir listed them.
+    """
+    if not isinstance(raw_components, list):
+        return []
+    owner = "device" if mask is None else f"mask-{mask['maskCode']}"
+    mask_name = _to_optional_str(mask.get("localizedName")) if mask is not None else None
+    components: list[MyAirEquipmentComponent] = []
+    for raw in raw_components:
+        if not isinstance(raw, Mapping) or not (
+            component_type := _to_optional_str(raw.get("componentType"))
+        ):
+            continue
+        name = _to_optional_str(raw.get("localizedName")) or component_type
+        if mask_name and mask_name not in name:
+            name = f"{mask_name} {name}"
+        replacement = raw.get("replacementInfo")
+        if not isinstance(replacement, Mapping):
+            replacement = {}
+        due_date = _to_optional_str(replacement.get("dueDate"))
+        components.append(
+            MyAirEquipmentComponent(
+                # Sensor keys must not contain underscores; see _registered_serial.
+                key=f"{EQUIPMENT_KEY_PREFIX}{owner}-{component_type}".replace("_", "-"),
+                name=name,
+                remaining_days=_whole_days(replacement.get("remainingDays")),
+                # Keep the calendar date if myAir appends a time.
+                due_date=_to_optional_date(due_date[:10] if due_date else None),
+                total_days=_whole_days(replacement.get("totalDays")),
+            )
+        )
+    return components
+
+
+def equipment_from_api(
+    patient_wrapper: Mapping[str, Any], serial: str
+) -> tuple[MyAirEquipmentComponent, ...]:
+    """Collect replacement schedules for the CPAP device and the account's masks.
+
+    Args:
+        patient_wrapper (Mapping[str, Any]): Decoded ``getPatientWrapper`` payload.
+        serial (str): Serial of the Configured CPAP Device.
+
+    Returns:
+        tuple[MyAirEquipmentComponent, ...]: One component per key. Empty when myAir
+            lists equipment for a different CPAP device only.
+    """
+    devices = patient_wrapper.get("fgDevices")
+    masks = patient_wrapper.get("masks")
+    device = next(
+        (
+            raw
+            for raw in (devices if isinstance(devices, list) else [])
+            if isinstance(raw, Mapping) and raw.get("serialNumber") == serial
+        ),
+        None,
+    )
+    if device is None:
+        return ()
+    components = _equipment_components(device.get("components"))
+    for mask in masks if isinstance(masks, list) else []:
+        # A mask without a code cannot be told apart from another mask.
+        if isinstance(mask, Mapping) and _to_optional_str(mask.get("maskCode")):
+            components.extend(_equipment_components(mask.get("components"), mask))
+    unique: dict[str, MyAirEquipmentComponent] = {}
+    for component in components:
+        unique.setdefault(component.key, component)
+    return tuple(unique.values())
+
+
+@dataclass(frozen=True, slots=True)
 class MyAirCoordinatorData:
     """Immutable snapshot of the latest myAir data for the Configured CPAP Device.
 
@@ -348,16 +464,19 @@ class MyAirCoordinatorData:
         sleep_records (tuple[MyAirSleepRecord, ...]): Recent Sleep Records.
         nightly_timeline (MyAirNightlyTherapyTimeline | None): Timeline for the
             Current Data Date, when requested and returned.
+        equipment (tuple[MyAirEquipmentComponent, ...]): Equipment replacement
+            schedules, when requested and returned.
         serial (str | None): Serial of the Configured CPAP Device, or ``None``
             until the entry has one.
         withheld (bool): Whether myAir data was withheld because it cannot be
             attributed to the Configured CPAP Device. A withheld snapshot carries
-            no device, Sleep Record, or timeline data.
+            no device, Sleep Record, timeline, or equipment data.
     """
 
     device: MyAirDevice | None = None
     sleep_records: tuple[MyAirSleepRecord, ...] = ()
     nightly_timeline: MyAirNightlyTherapyTimeline | None = None
+    equipment: tuple[MyAirEquipmentComponent, ...] = ()
     serial: str | None = None
     withheld: bool = False
 

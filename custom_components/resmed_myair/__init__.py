@@ -103,7 +103,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         Args:
             call (ServiceCall): Force-poll action call, which takes no parameters.
         """
-        await coordinator.async_refresh()
+        await coordinator.async_force_poll()
 
     @callback
     def remove_force_poll_action() -> None:

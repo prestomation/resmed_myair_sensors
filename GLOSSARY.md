@@ -17,6 +17,9 @@ _Avoid_: Account, when referring to the machine.
 The CPAP Device whose serial number a Home Assistant myAir entry is tied to. The integration shows myAir data under the entry's sensors only while that data can be attributed to this device.
 _Avoid_: Current device, which can mean whichever device myAir reports now.
 
+**Equipment Component**:
+A replaceable part of the CPAP Device or of a mask, such as a cushion or filter, for which myAir can track a replacement due date. Mask components belong to the myAir Account's masks, not to the CPAP Device.
+
 ### Sleep records and dates
 
 **Sleep Record**:

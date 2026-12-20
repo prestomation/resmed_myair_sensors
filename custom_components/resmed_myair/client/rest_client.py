@@ -10,8 +10,10 @@ from aiohttp import ClientSession
 from custom_components.resmed_myair.const import SLEEP_RECORD_INDEX_FIELDS
 from custom_components.resmed_myair.models import (
     MyAirDevice,
+    MyAirEquipmentComponent,
     MyAirNightlyTherapyTimeline,
     MyAirSleepRecord,
+    equipment_from_api,
 )
 from custom_components.resmed_myair.redaction import redact_dict
 
@@ -30,6 +32,29 @@ _NIGHTLY_THERAPY_QUERY = """query GetDailyTherapyData($startDate: AWSDate!, $end
             totalSecondsInApnea
             respiratoryEvents { startDate endDate durationSeconds eventType }
             therapyStatusEvents { date eventType }
+        }
+    }
+}"""
+
+
+_EQUIPMENT_QUERY = """query GetEquipment {
+    getPatientWrapper {
+        fgDevices {
+            serialNumber
+            components {
+                componentType
+                localizedName
+                replacementInfo { dueDate totalDays remainingDays }
+            }
+        }
+        masks {
+            maskCode
+            localizedName
+            components {
+                componentType
+                localizedName
+                replacementInfo { dueDate totalDays remainingDays }
+            }
         }
     }
 }"""
@@ -343,6 +368,20 @@ class RESTClient(MyAirClient):
             for record in records
             if isinstance(iso_date := record.get("date"), str) and iso_date in requested
         )
+
+    async def get_equipment(self, serial: str) -> tuple[MyAirEquipmentComponent, ...]:
+        """Fetch replacement schedules for the CPAP device and the account's masks.
+
+        Args:
+            serial (str): Serial of the CPAP device the equipment must belong to.
+
+        Returns:
+            tuple[MyAirEquipmentComponent, ...]: Components myAir lists for the equipment.
+        """
+        result = await self._graphql.query("GetEquipment", _EQUIPMENT_QUERY)
+        data = _required_mapping(result.get("data"), "Invalid equipment response")
+        wrapper = _required_mapping(data.get("getPatientWrapper"), "Invalid equipment patient")
+        return equipment_from_api(wrapper, serial)
 
     async def get_user_device_data(self, initial: bool = False) -> MyAirDevice:
         """Fetch and normalize the account's assigned flow-generator device.

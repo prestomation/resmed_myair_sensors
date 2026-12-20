@@ -141,6 +141,20 @@ These operations also returned HTTP 200 without GraphQL errors using the integra
 | `GetSleepSummary($date: AWSDate!)` | `getPatientWrapper.sleepSummary.totalUsageHours` was populated. `totalTimeAsleepMinutes`, `totalTimeInBedMinutes`, and `sleepSessions` depend on the account and night. See [sleep stages and time in bed](#sleep-stages-and-time-in-bed), and [sleep summary dates](#sleep-summary-dates) for the date offset. The query selects session start and end, time asleep, duration, and samples with start, end, and sleep stage. It also selects the patient's health-sharing settings. |
 | `GetEquipment` | `resupplyInfo` returned `dueDate` and `totalDays`. The CPAP and mask component lists returned replacement information with `dueDate`, `totalDays`, and `remainingDays`. The query also selects mask cushion type and material, device and mask image URLs, and equipment schedule configuration. |
 
+The integration requests a subset of `GetEquipment` for its equipment replacement sensors: the device serial number, mask code and name, and each component's `componentType`, `localizedName`, and `replacementInfo`. The live response had one device with three components and one mask with three components. The values of `componentType` and the format of `dueDate` were not recorded.
+
+### Recording a replacement
+
+No operation for marking a component as replaced has been identified.
+
+| Source | Result |
+| --- | --- |
+| myAir web client JavaScript from `https://myair.resmed.com`, checked December 20, 2026 | Its GraphQL mutations are `updatePatient`, `clearNotifications`, `addFlowGeneratorV2`, `removeFgDevice`, `addMask`, `removeMask`, and `submitMaskAnswers`. None takes a component or replacement date in the documents inspected. The bundle does not select component `replacementInfo`. |
+| Firefox captures | They contain no equipment mutation. |
+| Android 5.6.0.0.740 | The earlier inspection recorded read operations only. Its mutations were not recorded, and the package was not available for a second inspection. |
+
+Establishing the operation needs the mutation document and input type from an Android package that includes equipment management, or a capture of the app recording a replacement.
+
 ### Sleep summary dates
 
 `GetSleepSummary(date: X)` returns the night that `GetPatientSleepRecords` labels `X - 1`. On December 23, 2026, `totalUsageHours` for each of ten consecutive dates matched `totalUsage / 60` from the Sleep Record one day earlier, and none matched the Sleep Record with the same date. Issue #262 reports the same offset. `GetDailyTherapyData` uses the Sleep Record date: its usage matched the same-date Sleep Record on all 52 nights compared.

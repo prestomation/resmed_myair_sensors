@@ -22,6 +22,8 @@ MAX_DAILY_USAGE_ATTRIBUTE_DAYS = 90
 USAGE_KEY = "usage"
 TIME_IN_APNEA_KEY = "totalSecondsInApnea"
 NIGHTLY_TIMELINE_KEY = "nightlyTimeline"
+# Every equipment sensor key starts with this, followed by the component it reports.
+EQUIPMENT_KEY_PREFIX = "equipment-"
 # Opt-in sensors that need a Nightly Therapy Timeline request at each refresh.
 TIMELINE_SENSOR_KEYS = (TIME_IN_APNEA_KEY, NIGHTLY_TIMELINE_KEY)
 
