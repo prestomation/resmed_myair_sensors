@@ -1,5 +1,6 @@
 """Recorder platform support for resmed_myair statistics."""
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -19,7 +20,7 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
+from homeassistant.const import PERCENTAGE, UnitOfTime, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -34,9 +35,10 @@ from .const import (
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     MAX_HISTORY_DAYS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
+    TIME_IN_APNEA_KEY,
     USAGE_KEY,
 )
-from .models import MyAirSleepRecord
+from .models import MyAirNightlyTherapyTimeline, MyAirSleepRecord
 
 _MASK_LEAK_UNIQUE_ID_SUFFIX = "_leakPercentile"
 # Old unit, new unit, and new unit class for sensors whose unit label changed.
@@ -116,6 +118,32 @@ HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
         )
         for name, description in SLEEP_RECORD_SENSOR_DESCRIPTIONS.items()
         if description.key in _STATISTIC_OPTIONS
+    },
+}
+
+# myAir respiratory event types counted for each night, with their statistic names.
+_EVENT_COUNT_NAMES: Mapping[str, str] = {
+    "obstructiveApnea": "CPAP Obstructive Apneas",
+    "centralApnea": "CPAP Central Apneas",
+    "hypopnea": "CPAP Hypopneas",
+}
+
+# Nightly statistics that need a Nightly Therapy Timeline. They are kept apart from
+# HISTORICAL_STATISTICS because saved Sleep Record history is recovered from those.
+TIMELINE_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
+    TIME_IN_APNEA_KEY: HistoricalStatisticDescription(
+        name="CPAP Time in Apnea",
+        unit_of_measurement=UnitOfTime.SECONDS,
+        value_fn=_record_number(TIME_IN_APNEA_KEY),
+        unit_class=DurationConverter.UNIT_CLASS,
+    ),
+    **{
+        f"{event_type}Count": HistoricalStatisticDescription(
+            name=name,
+            unit_of_measurement=None,
+            value_fn=_record_number(f"{event_type}Count"),
+        )
+        for event_type, name in _EVENT_COUNT_NAMES.items()
     },
 }
 
@@ -312,6 +340,38 @@ def async_import_sleep_record_statistics(
         async_import_historical_statistics(
             hass,
             sleep_records,
+            historical_statistic_id(serial_number, statistic_desc.name),
+            statistic_desc,
+        )
+
+
+@callback
+def async_import_timeline_statistics(
+    hass: HomeAssistant,
+    serial_number: str,
+    timeline: MyAirNightlyTherapyTimeline,
+) -> None:
+    """Queue one night's time in apnea and event counts for Recorder.
+
+    Event counts are left out when myAir did not supply reliable event lists, so a
+    count already saved for the night is kept.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with Recorder access.
+        serial_number (str): Configured CPAP Device serial used in statistic IDs.
+        timeline (MyAirNightlyTherapyTimeline): Timeline from the latest refresh.
+    """
+    night: dict[str, Any] = {
+        "startDate": timeline.assigned_date.isoformat(),
+        TIME_IN_APNEA_KEY: timeline.total_seconds_in_apnea,
+    }
+    if timeline.events is not None:
+        counts = Counter(event.event_type for event in timeline.events)
+        night |= {f"{event_type}Count": counts[event_type] for event_type in _EVENT_COUNT_NAMES}
+    for statistic_desc in TIMELINE_STATISTICS.values():
+        async_import_historical_statistics(
+            hass,
+            [MyAirSleepRecord.from_api(night)],
             historical_statistic_id(serial_number, statistic_desc.name),
             statistic_desc,
         )

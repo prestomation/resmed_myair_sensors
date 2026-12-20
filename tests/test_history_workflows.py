@@ -33,9 +33,9 @@ from custom_components.resmed_myair import (
     recorder as recorder_module,
 )
 from custom_components.resmed_myair.client.rest_client import RESTClient
-from custom_components.resmed_myair.const import DOMAIN, MAX_HISTORY_DAYS
+from custom_components.resmed_myair.const import DOMAIN, MAX_HISTORY_DAYS, TIME_IN_APNEA_KEY
 from custom_components.resmed_myair.coordinator import sleep_history_store
-from custom_components.resmed_myair.models import MyAirSleepRecord
+from custom_components.resmed_myair.models import MyAirNightlyTherapyTimeline, MyAirSleepRecord
 from custom_components.resmed_myair.recorder import (
     async_get_sleep_history_from_recorder,
     async_import_sleep_record_statistics,
@@ -46,6 +46,11 @@ _SERIAL = "SN123"
 _USAGE_STAT = "resmed_myair:sn123_cpap_usage"
 _AHI_STAT = "resmed_myair:sn123_cpap_ahi_events_per_hour"
 _SCORE_STAT = "resmed_myair:sn123_cpap_total_myair_score"
+_TIME_IN_APNEA_STAT = "resmed_myair:sn123_cpap_time_in_apnea"
+_OBSTRUCTIVE_STAT = "resmed_myair:sn123_cpap_obstructive_apneas"
+_CENTRAL_STAT = "resmed_myair:sn123_cpap_central_apneas"
+_HYPOPNEA_STAT = "resmed_myair:sn123_cpap_hypopneas"
+_TIMELINE_STATS = {_TIME_IN_APNEA_STAT, _OBSTRUCTIVE_STAT, _CENTRAL_STAT, _HYPOPNEA_STAT}
 
 
 @pytest.fixture
@@ -185,7 +190,7 @@ async def _imported_statistics(hass: HomeAssistant) -> dict[str, dict[str, float
         hass,
         datetime.combine(date(2026, 2, 1), time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE),
         None,
-        {_USAGE_STAT, _AHI_STAT, _SCORE_STAT},
+        {_USAGE_STAT, _AHI_STAT, _SCORE_STAT, *_TIMELINE_STATS},
         "hour",
         None,
         {"mean"},
@@ -251,6 +256,58 @@ async def test_refresh_imports_statistics_with_ahi_sensor_disabled(hass: HomeAss
         _USAGE_STAT: {"2026-03-01": 7.0, "2026-03-02": 0.0, "2026-03-03": 2.0},
         _AHI_STAT: {"2026-03-01": 1.0, "2026-03-02": 0.0, "2026-03-03": 1.2},
         _SCORE_STAT: {"2026-03-01": 90.0, "2026-03-02": 0.0, "2026-03-03": 70.0},
+    }
+
+
+# Recorder must create its database before the Home Assistant fixture starts.
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+async def test_enabled_timeline_sensor_imports_apnea_time_and_event_counts(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Import the latest night's timeline, keeping saved counts when events go missing.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the timeline response.
+    """
+    night = date(2026, 3, 3)
+    start = "2026-03-03T01:00:00Z"
+    payload: dict[str, Any] = {
+        "totalSecondsInApnea": 41,
+        "respiratoryEvents": [
+            {"eventType": event_type, "startDate": start}
+            for event_type in ("obstructiveApnea", "obstructiveApnea", "hypopnea")
+        ],
+        "therapyStatusEvents": [{"eventType": "maskOn", "date": start}],
+    }
+    query = AsyncMock(return_value=MyAirNightlyTherapyTimeline.from_api(night, payload))
+    monkeypatch.setattr(RESTClient, "get_nightly_therapy_timeline", query)
+    entry = _entry(hass)
+    sensor = er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_{TIME_IN_APNEA_KEY}", config_entry=entry
+    )
+    await _setup(hass, entry)
+
+    counts = {
+        _OBSTRUCTIVE_STAT: {"2026-03-03": 2.0},
+        _CENTRAL_STAT: {"2026-03-03": 0.0},
+        _HYPOPNEA_STAT: {"2026-03-03": 1.0},
+    }
+    imported = await _imported_statistics(hass)
+    assert {key: imported[key] for key in _TIMELINE_STATS} == {
+        _TIME_IN_APNEA_STAT: {"2026-03-03": 41.0},
+        **counts,
+    }
+    state = hass.states.get(sensor.entity_id)
+    assert state is not None
+    assert state.attributes["historical_statistic_id"] == _TIME_IN_APNEA_STAT
+
+    query.return_value = MyAirNightlyTherapyTimeline.from_api(night, {"totalSecondsInApnea": 45})
+    await _force_poll(hass)
+    imported = await _imported_statistics(hass)
+    assert {key: imported[key] for key in _TIMELINE_STATS} == {
+        _TIME_IN_APNEA_STAT: {"2026-03-03": 45.0},
+        **counts,
     }
 
 

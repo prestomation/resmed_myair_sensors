@@ -35,6 +35,7 @@ from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
 from .models import MyAirCoordinatorData, MyAirDevice, MyAirSleepRecord
 from .recorder import (
     HISTORICAL_STATISTICS,
+    TIMELINE_STATISTICS,
     build_daily_usage_hours,
     historical_statistic_id,
     usage_minutes_to_hours,
@@ -209,7 +210,9 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
                 ``None`` when it has none or the serial is not known yet.
         """
         serial = _coordinator_data(self.coordinator).serial
-        statistic_desc = HISTORICAL_STATISTICS.get(self.sensor_key)
+        statistic_desc = HISTORICAL_STATISTICS.get(self.sensor_key) or TIMELINE_STATISTICS.get(
+            self.sensor_key
+        )
         if statistic_desc is None or not serial:
             return None
 

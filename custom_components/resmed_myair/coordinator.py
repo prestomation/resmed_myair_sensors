@@ -41,6 +41,7 @@ from .models import MyAirCoordinatorData, MyAirDevice, MyAirNightlyTherapyTimeli
 from .recorder import (
     async_get_sleep_history_from_recorder,
     async_import_sleep_record_statistics,
+    async_import_timeline_statistics,
     normalize_sleep_history,
     usage_window_records,
 )
@@ -275,6 +276,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                 _LOGGER.debug("Nightly Therapy Timeline lookup failed: %s", type(err).__name__)
             else:
                 if timeline is not None:
+                    self._import_timeline_statistics(timeline)
                     return replace(data, nightly_timeline=timeline)
         return data
 
@@ -310,6 +312,24 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         except HomeAssistantError as err:
             self._imported_sleep_records = None
             _LOGGER.warning("Could not import myAir history into Recorder: %s", type(err).__name__)
+
+    def _import_timeline_statistics(self, timeline: MyAirNightlyTherapyTimeline) -> None:
+        """Queue this refresh's timeline for Recorder statistics.
+
+        A refresh that finishes after the coordinator shut down imports nothing.
+
+        Args:
+            timeline (MyAirNightlyTherapyTimeline): Timeline attributed to the
+                Configured CPAP Device by this refresh.
+        """
+        if self._shutdown_requested or not self._serial:
+            return
+        try:
+            async_import_timeline_statistics(self.hass, self._serial, timeline)
+        except HomeAssistantError as err:
+            _LOGGER.warning(
+                "Could not import the myAir timeline into Recorder: %s", type(err).__name__
+            )
 
     def _update_device_identity(self, device: MyAirDevice | None) -> bool:
         """Decide whether this refresh's myAir data belongs to the Configured CPAP Device.
