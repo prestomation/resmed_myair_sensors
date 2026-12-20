@@ -268,16 +268,11 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
             raise ParsingError("Unable to get Serial Number from Device Data")
         if not self._entry.unique_id:
             _LOGGER.info(
-                "Reauth will backfill missing legacy entry unique ID with device serial number %s",
-                device.serial_number,
+                "Reauth will backfill missing legacy entry unique ID with device serial number"
             )
             return None
         if device.serial_number != self._entry.unique_id:
-            _LOGGER.error(
-                "Reauth device serial number %s does not match existing entry unique ID %s",
-                device.serial_number,
-                self._entry.unique_id,
-            )
+            _LOGGER.error("Reauth device serial number does not match existing entry unique ID")
             return self.async_abort(reason="wrong_account")
         return None
 
@@ -303,9 +298,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(device.serial_number)
         if not entry.unique_id:
             _LOGGER.info(
-                "Reconfigure will backfill missing legacy entry unique ID with device serial "
-                "number %s",
-                device.serial_number,
+                "Reconfigure will backfill missing legacy entry unique ID with device serial number"
             )
             if self.hass.config_entries.async_entry_for_domain_unique_id(
                 self.handler,
@@ -315,9 +308,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
             return None, device.serial_number
         if entry.unique_id != device.serial_number:
             _LOGGER.error(
-                "Reconfigure device serial number %s does not match existing entry unique ID %s",
-                device.serial_number,
-                entry.unique_id,
+                "Reconfigure device serial number does not match existing entry unique ID"
             )
             return self.async_abort(reason="wrong_account"), None
         return None, None
@@ -445,7 +436,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
                     if not device.serial_number:
                         raise ParsingError("Unable to get Serial Number from Device Data")
                     serial_number: str = device.serial_number
-                    _LOGGER.info("Found device with serial number %s", serial_number)
+                    _LOGGER.info("Found device")
 
                     await self.async_set_unique_id(serial_number)
                     self._abort_if_unique_id_configured()
@@ -497,7 +488,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
                     if not device.serial_number:
                         raise ParsingError("Unable to get Serial Number from Device Data")
                     serial_number: str = device.serial_number
-                    _LOGGER.info("Found device with serial number %s", serial_number)
+                    _LOGGER.info("Found device")
 
                     await self.async_set_unique_id(serial_number)
                     self._abort_if_unique_id_configured()
@@ -538,7 +529,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
         except UnknownEntry:
             _LOGGER.error("No entry found for reauthorization")
             raise
-        _LOGGER.debug("[async_step_reauth] entry: %s", redact_dict(self._entry))
+        _LOGGER.debug("[async_step_reauth] entry_id: %s", self._entry.entry_id)
         _LOGGER.debug("[async_step_reauth] entry_data: %s", redact_dict(entry_data))
         self._data.update(entry_data)
         return await self.async_step_reauth_confirm()
@@ -568,8 +559,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
                     _LOGGER.debug("[async_step_reauth_confirm] device: %s", redact_dict(device.raw))
                     if mismatch_abort := self._abort_if_reauth_device_mismatch(device):
                         return mismatch_abort
-                    serial_number: str = device.serial_number
-                    _LOGGER.info("Found device with serial number %s", serial_number)
+                    _LOGGER.info("Found device")
                     unique_id = device.serial_number if not self._entry.unique_id else None
                     return self._finish_entry_update(
                         self._entry,

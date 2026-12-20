@@ -24,6 +24,10 @@ from custom_components.resmed_myair.redaction import REDACTED, redact_dict
         ),
         ({"given_name": "Alice"}, {"given_name": REDACTED}),
         (
+            {"serialNumber": "SN123", "fgDevicePatientId": "p1", "sleepRecordPatientId": "p2"},
+            dict.fromkeys(("serialNumber", "fgDevicePatientId", "sleepRecordPatientId"), REDACTED),
+        ),
+        (
             {"nested": MappingProxyType({"access_token": "token-value"})},
             {"nested": {"access_token": REDACTED}},
         ),
