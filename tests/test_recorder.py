@@ -59,7 +59,7 @@ def test_async_custom_equivalent_units_maps_mask_leak_entities(
             "sensor.other_mask_leak": SimpleNamespace(
                 entity_id="sensor.other_mask_leak",
                 platform="other",
-                unique_id="other_SN123_leakPercentile",
+                unique_id="resmed_myair_SN123_leakPercentile",
             ),
         }
     )

@@ -294,6 +294,7 @@ async def test_blank_serial_sensor_moves_to_the_configured_serial(
     """Adopt a sensor registered with a blank serial, keeping its entity ID and opt-in.
 
     A blank-serial sensor is left alone when its serial-based sensor already exists.
+    Entries of other platforms and domains are never adopted.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -312,6 +313,13 @@ async def test_blank_serial_sensor_moves_to_the_configured_serial(
         registry.async_get_or_create(
             "sensor", DOMAIN, f"{DOMAIN}_{serial}_startDate", config_entry=entry
         )
+    # These keys have no serial-based sensor yet, so a wrongful adoption would rename them.
+    other_platform = registry.async_get_or_create(
+        "sensor", "unrelated_platform", f"{DOMAIN}__usage", config_entry=entry
+    )
+    other_domain = registry.async_get_or_create(
+        "binary_sensor", DOMAIN, f"{DOMAIN}__leakPercentile", config_entry=entry
+    )
     await _setup(hass, entry)
 
     sensors = _sensors(hass, entry)
@@ -319,6 +327,8 @@ async def test_blank_serial_sensor_moves_to_the_configured_serial(
     assert f"{DOMAIN}__ahi" not in sensors
     assert f"{DOMAIN}__startDate" in sensors
     assert hass.states.get(registered.entity_id).state == "0.6"
+    assert registry.async_get(other_platform.entity_id).unique_id == f"{DOMAIN}__usage"
+    assert registry.async_get(other_domain.entity_id).unique_id == f"{DOMAIN}__leakPercentile"
 
 
 async def test_legacy_entry_keeps_its_registered_serial(hass: HomeAssistant, myair: _MyAir) -> None:
