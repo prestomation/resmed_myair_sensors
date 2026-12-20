@@ -75,7 +75,7 @@ Each event contains a myAir `type` and a timezone-aware `timestamp`. It can also
 
 ## Nightly graphs
 
-The integration saves each night's usage, AHI, apnea and hypopnea indexes, mask on/off count, mask leak, and total and component myAir scores to Home Assistant's long-term statistics, under the date myAir assigned to it. You can graph a value even if its sensor is disabled. If myAir later revises a recent night, the graph updates too.
+The integration saves each night's usage, AHI, apnea and hypopnea indexes (when myAir supplies them), mask on/off count, mask leak, and total and component myAir scores to Home Assistant's long-term statistics, under the date myAir assigned to it. You can graph a value even if its sensor is disabled. If myAir later revises a recent night, the graph updates too.
 
 To graph them:
 
