@@ -1,17 +1,11 @@
 """Package-initialization tests that protect config-entry migration behavior."""
 
 from homeassistant.core import HomeAssistant
-import pytest
 
 from custom_components.resmed_myair import async_migrate_entry, async_remove_entry
 from custom_components.resmed_myair.const import CONF_REGION, DOMAIN, REGION_NA
 from custom_components.resmed_myair.coordinator import sleep_history_store
 from tests.common import MockConfigEntry
-
-
-@pytest.fixture
-def configure_hass() -> None:
-    """Keep the real config entries so migrations update them."""
 
 
 async def test_version_1_entry_gets_the_north_america_region(hass: HomeAssistant) -> None:
@@ -29,7 +23,6 @@ async def test_version_1_entry_gets_the_north_america_region(hass: HomeAssistant
     assert entry.data == {"foo": "bar", CONF_REGION: REGION_NA}
 
 
-@pytest.mark.asyncio
 async def test_async_remove_entry_removes_only_its_sleep_history(hass: HomeAssistant) -> None:
     """Removing an entry deletes its saved Sleep Records and keeps other entries' records.
 

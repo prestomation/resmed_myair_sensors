@@ -1,6 +1,7 @@
 """Exercise the force-poll action through Home Assistant's config-entry lifecycle."""
 
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.components import sensor as ha_sensor
@@ -11,24 +12,11 @@ import pytest
 
 from custom_components.resmed_myair.client.myair_client import ServiceUnavailableError
 from custom_components.resmed_myair.client.rest_client import RESTClient
-from custom_components.resmed_myair.const import (
-    CONF_PASSWORD,
-    CONF_REGION,
-    CONF_USER_NAME,
-    DOMAIN,
-    REGION_NA,
-)
+from custom_components.resmed_myair.const import CONF_USER_NAME, DOMAIN
 from custom_components.resmed_myair.models import MyAirDevice, MyAirSleepRecord
-from tests.common import MockConfigEntry
+from tests.common import MockConfigEntry, myair_entry
 
-
-@pytest.fixture(autouse=True)
-def configure_hass(enable_custom_integrations: None) -> None:
-    """Use Home Assistant's real config-entry manager and action registry.
-
-    Args:
-        enable_custom_integrations (None): Enable loading the integration under test.
-    """
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 @pytest.fixture
@@ -48,14 +36,8 @@ def myair_requests() -> Iterator[AsyncMock]:
         Returns:
             MyAirDevice: Simulated device metadata.
         """
-        serial = (
-            "SN456"
-            if client._config.username in {"other@example.com", "upper_user@example.com"}
-            else "SN123"
-        )
-        return MyAirDevice.from_api(
-            {"serialNumber": serial, "lastSleepDataReportTime": "2024-06-01T12:00:00+00:00"}
-        )
+        second_account = client._config.username in {"other@example.com", "upper_user@example.com"}
+        return MyAirDevice.from_api({"serialNumber": "SN456" if second_account else "SN123"})
 
     with (
         patch.object(RESTClient, "connect", autospec=True, return_value="token"),
@@ -75,93 +57,93 @@ def myair_requests() -> Iterator[AsyncMock]:
         yield fetch.mock
 
 
-def _add_entry(hass: HomeAssistant, username: str) -> MockConfigEntry:
-    """Add a myAir config entry to Home Assistant.
+async def _load(
+    hass: HomeAssistant, username: str, requests: AsyncMock
+) -> tuple[MockConfigEntry, Any]:
+    """Load an entry through Home Assistant.
 
     Args:
         hass (HomeAssistant): Home Assistant instance that owns the entry.
         username (str): myAir Account username to store in the entry.
+        requests (AsyncMock): Spy recording each client's sleep-record requests.
 
     Returns:
-        MockConfigEntry: Entry ready to load through Home Assistant.
+        tuple[MockConfigEntry, Any]: The entry, and the request its client made.
     """
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={CONF_USER_NAME: username, CONF_PASSWORD: "password", CONF_REGION: REGION_NA},
-        version=2,
-    )
+    entry = myair_entry(unique_id=None, username=username)
     entry.add_to_hass(hass)
-    return entry
-
-
-async def test_force_poll_is_removed_on_unload(
-    hass: HomeAssistant, myair_requests: AsyncMock
-) -> None:
-    """Only a loaded config entry can be polled.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance managing the entry and action.
-        myair_requests (AsyncMock): Spy recording each client's sleep-record requests.
-    """
-    entry = _add_entry(hass, "test@example.com")
-    action = "force_poll_test_example_com"
+    requests.reset_mock()
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.LOADED
-    (setup_request,) = myair_requests.await_args_list
-    myair_requests.reset_mock()
+    (request,) = requests.await_args_list
+    return entry, request
 
-    await hass.services.async_call(DOMAIN, action, blocking=True)
-    assert myair_requests.await_args_list == [setup_request]
-    myair_requests.reset_mock()
 
-    assert await hass.config_entries.async_unload(entry.entry_id)
-    with pytest.raises(ServiceNotFound):
-        await hass.services.async_call(DOMAIN, action, blocking=True)
-    myair_requests.assert_not_awaited()
+async def _reload(hass: HomeAssistant, entry: MockConfigEntry, requests: AsyncMock) -> Any:
+    """Reload an entry, which replaces its client.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance that owns the entry.
+        entry (MockConfigEntry): Loaded entry.
+        requests (AsyncMock): Spy recording each client's sleep-record requests.
+
+    Returns:
+        Any: The request made by the entry's new client.
+    """
+    requests.reset_mock()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    (request,) = requests.await_args_list
+    return request
+
+
+async def _poll(hass: HomeAssistant, username_slug: str, requests: AsyncMock) -> list[Any]:
+    """Call an account's force-poll action.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the action.
+        username_slug (str): Username part of the action name.
+        requests (AsyncMock): Spy recording each client's sleep-record requests.
+
+    Returns:
+        list[Any]: Requests the action caused, which identify the polled client.
+    """
+    requests.reset_mock()
+    await hass.services.async_call(DOMAIN, f"force_poll_{username_slug}", blocking=True)
+    return requests.await_args_list
 
 
 @pytest.mark.parametrize(
-    ("username", "action"),
+    ("username", "slug"),
     [
-        ("Upper.User@example.com", "force_poll_upper_user_example_com"),
-        ("upper+user@example.com", "force_poll_upper_user_example_com"),
-        ("test+alerts@example.com", "force_poll_test_alerts_example_com"),
+        ("upper+user@example.com", "upper_user_example_com"),
+        ("test+alerts@example.com", "test_alerts_example_com"),
     ],
+    ids=["same-action", "new-action"],
 )
-async def test_force_poll_after_reload_uses_current_username_and_coordinator(
-    hass: HomeAssistant, myair_requests: AsyncMock, username: str, action: str
+async def test_force_poll_follows_a_changed_username(
+    hass: HomeAssistant, myair_requests: AsyncMock, username: str, slug: str
 ) -> None:
-    """Reload switches the action to the current name and coordinator.
+    """Switch the action to the current name and client when the username changes.
 
     Args:
         hass (HomeAssistant): Home Assistant instance managing the entry and action.
         myair_requests (AsyncMock): Spy recording each client's sleep-record requests.
         username (str): Username stored when the entry is reloaded.
-        action (str): Name expected after the reload.
+        slug (str): Username part of the action expected after the reload.
     """
-    entry = _add_entry(hass, "Upper.User@example.com")
-    original_action = "force_poll_upper_user_example_com"
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-    (original_request,) = myair_requests.await_args_list
-    myair_requests.reset_mock()
-    await hass.services.async_call(DOMAIN, original_action, blocking=True)
-    assert myair_requests.await_args_list == [original_request]
-    myair_requests.reset_mock()
+    original_slug = "upper_user_example_com"
+    entry, request = await _load(hass, "Upper.User@example.com", myair_requests)
+    assert await _poll(hass, original_slug, myair_requests) == [request]
 
     hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_USER_NAME: username})
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    (reload_request,) = myair_requests.await_args_list
-    assert reload_request != original_request
-    myair_requests.reset_mock()
+    reload_request = await _reload(hass, entry, myair_requests)
 
-    if action != original_action:
+    assert reload_request != request
+    assert await _poll(hass, slug, myair_requests) == [reload_request]
+    if slug != original_slug:
         with pytest.raises(ServiceNotFound):
-            await hass.services.async_call(DOMAIN, original_action, blocking=True)
-    await hass.services.async_call(DOMAIN, action, blocking=True)
-    assert myair_requests.await_args_list == [reload_request]
+            await _poll(hass, original_slug, myair_requests)
 
 
 async def test_force_poll_actions_for_two_entries_are_independent(
@@ -173,37 +155,20 @@ async def test_force_poll_actions_for_two_entries_are_independent(
         hass (HomeAssistant): Home Assistant instance managing both entries and actions.
         myair_requests (AsyncMock): Spy recording each client's sleep-record requests.
     """
-    first = _add_entry(hass, "test@example.com")
-    first_action = "force_poll_test_example_com"
-    assert await hass.config_entries.async_setup(first.entry_id)
-    await hass.async_block_till_done()
-    second = _add_entry(hass, "other@example.com")
-    second_action = "force_poll_other_example_com"
-    assert await hass.config_entries.async_setup(second.entry_id)
-    await hass.async_block_till_done()
-    first_request, second_request = myair_requests.await_args_list
-    myair_requests.reset_mock()
+    first, first_request = await _load(hass, "test@example.com", myair_requests)
+    _, second_request = await _load(hass, "other@example.com", myair_requests)
+    assert await _poll(hass, "test_example_com", myair_requests) == [first_request]
+    assert await _poll(hass, "other_example_com", myair_requests) == [second_request]
 
-    await hass.services.async_call(DOMAIN, first_action, blocking=True)
-    await hass.services.async_call(DOMAIN, second_action, blocking=True)
-    assert myair_requests.await_args_list == [first_request, second_request]
-    myair_requests.reset_mock()
-
-    assert await hass.config_entries.async_reload(first.entry_id)
-    await hass.async_block_till_done()
-    (reload_request,) = myair_requests.await_args_list
+    reload_request = await _reload(hass, first, myair_requests)
     assert reload_request != first_request
-    myair_requests.reset_mock()
-    await hass.services.async_call(DOMAIN, first_action, blocking=True)
-    await hass.services.async_call(DOMAIN, second_action, blocking=True)
-    assert myair_requests.await_args_list == [reload_request, second_request]
-    myair_requests.reset_mock()
+    assert await _poll(hass, "test_example_com", myair_requests) == [reload_request]
+    assert await _poll(hass, "other_example_com", myair_requests) == [second_request]
 
     assert await hass.config_entries.async_unload(first.entry_id)
     with pytest.raises(ServiceNotFound):
-        await hass.services.async_call(DOMAIN, first_action, blocking=True)
-    await hass.services.async_call(DOMAIN, second_action, blocking=True)
-    assert myair_requests.await_args_list == [second_request]
+        await _poll(hass, "test_example_com", myair_requests)
+    assert await _poll(hass, "other_example_com", myair_requests) == [second_request]
 
 
 async def test_unloading_previous_entry_keeps_replacement_force_poll_action(
@@ -215,19 +180,12 @@ async def test_unloading_previous_entry_keeps_replacement_force_poll_action(
         hass (HomeAssistant): Home Assistant instance managing both entries and the action.
         myair_requests (AsyncMock): Spy recording each client's sleep-record requests.
     """
-    first = _add_entry(hass, "upper.user@example.com")
-    action = "force_poll_upper_user_example_com"
-    assert await hass.config_entries.async_setup(first.entry_id)
-    await hass.async_block_till_done()
-    second = _add_entry(hass, "upper_user@example.com")
-    assert await hass.config_entries.async_setup(second.entry_id)
-    await hass.async_block_till_done()
-    _, second_request = myair_requests.await_args_list
-    myair_requests.reset_mock()
+    first, _ = await _load(hass, "upper.user@example.com", myair_requests)
+    _, second_request = await _load(hass, "upper_user@example.com", myair_requests)
 
     assert await hass.config_entries.async_unload(first.entry_id)
-    await hass.services.async_call(DOMAIN, action, blocking=True)
-    assert myair_requests.await_args_list == [second_request]
+
+    assert await _poll(hass, "upper_user_example_com", myair_requests) == [second_request]
 
 
 async def test_force_poll_is_unavailable_after_failed_setup(
@@ -239,15 +197,15 @@ async def test_force_poll_is_unavailable_after_failed_setup(
         hass (HomeAssistant): Home Assistant instance managing the entry and action.
         myair_requests (AsyncMock): Simulated sleep-record endpoint.
     """
-    entry = _add_entry(hass, "test@example.com")
+    entry = myair_entry()
+    entry.add_to_hass(hass)
     myair_requests.side_effect = ServiceUnavailableError("myAir is down for maintenance")
     assert not await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is ConfigEntryState.SETUP_RETRY
-    myair_requests.reset_mock()
 
     with pytest.raises(ServiceNotFound):
-        await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
-    myair_requests.assert_not_awaited()
+        await _poll(hass, "test_example_com", myair_requests)
+    # Cancel the scheduled setup retry.
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -260,17 +218,12 @@ async def test_force_poll_remains_usable_after_failed_unload(
         hass (HomeAssistant): Home Assistant instance managing the entry and action.
         myair_requests (AsyncMock): Spy recording each client's sleep-record requests.
     """
-    entry = _add_entry(hass, "test@example.com")
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-    (setup_request,) = myair_requests.await_args_list
-    myair_requests.reset_mock()
+    entry, request = await _load(hass, "test@example.com", myair_requests)
 
     with patch.object(ha_sensor, "async_unload_entry", side_effect=RuntimeError("Unload failed")):
         assert not await hass.config_entries.async_unload(entry.entry_id)
     assert entry.state is ConfigEntryState.FAILED_UNLOAD
 
-    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
-    assert myair_requests.await_args_list == [setup_request]
+    assert await _poll(hass, "test_example_com", myair_requests) == [request]
     # The failed unload leaves the coordinator running, so cancel its refresh timer.
     await entry.runtime_data.async_shutdown()
