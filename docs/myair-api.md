@@ -44,8 +44,23 @@ The integration's [setup form](../custom_components/resmed_myair/config_flow.py)
 | --- | --- |
 | New Zealand, Argentina, Brazil, Chile, Colombia, Mexico | ResMed groups these with Australia and the US for web and mobile app availability. No account from these markets was authenticated in this investigation. |
 | Indonesia, Japan, Taiwan, Thailand, Vietnam | ResMed lists both web and app availability. ResMed Japan's [myAir page](https://www.resmed.jp/product/myair) links to the global web country selector. The Android APK inspected here was the global `com.resmed.myair` package. |
-| Hong Kong, India, Malaysia, Philippines, Singapore, South Korea | ResMed lists these markets for the mobile app. The separate [myAir Asia package](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) is `com.resmed.myair.apac`. Its identity host, MFA flow, GraphQL URL, and field availability remain unverified. A user in India reported mobile access and no web access in [issue #70](https://github.com/prestomation/resmed_myair_sensors/issues/70). |
+| Hong Kong, India, Malaysia, Philippines, Singapore, South Korea | ResMed lists these markets for the mobile app. The separate [myAir Asia package](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) is `com.resmed.myair.apac`. [myAir Asia](#myair-asia) records what is known about its endpoints. A user in India reported mobile access and no web access in [issue #70](https://github.com/prestomation/resmed_myair_sensors/issues/70). |
 | South Africa | ResMed lists web and app availability in its Europe group. The integration's Europe route was outside this investigation's live tests. |
+
+### myAir Asia
+
+These checks ran on December 20, 2026, without an APAC account. They sent nothing to a myAir account.
+
+| Item | Evidence |
+| --- | --- |
+| Android package | Google Play, on an emulator signed in to a US Google account, reported "This item isn't available in your country." for `com.resmed.myair.apac`, so the package was not inspected. The public Play listing showed an update on November 25, 2026. |
+| Market routing in the global app | The global `com.resmed.myair` 5.7.0.0.744 maps the market codes `APAC`, `LATAM`, and `CANADA` to `com.resmed.myair.apac`, `com.resmed.myair.latam`, and `com.resmed.myair.canada`. Its runtime `MetaDataResponse` model holds per-country settings, Google Play links for `myAir`, `myAirApac`, `myAirLatam`, `myAirCanada`, and `myAirEu`, and an `instanceInfo` object with `appSyncUrl`, `appSyncApiKey`, `appSyncRegion`, `restUrl`, and `restApiKey`. The app's dex strings, resources, and native libraries contain no URL for this metadata. |
+| Identity environments in the global app | The app's resources list eight Okta environments. `PRODUCTION` is `https://id.resmed.com/` with the `NA` route's authorization server and client IDs. `EU_PRODUCTION` is `https://id.resmed.eu/` with the `EU` route's IDs. No environment is labeled for APAC. The app's OAuth redirect is `myair:/callback`. |
+| Identity host | `id-apac.resmed.com` is an Okta custom domain for the `resmed-ext-apac` organization. `id.resmed.com` and `id.resmed.eu` belong to `resmed-ext-1` and `resmed-ext-eu`. [Organization-level discovery](https://id-apac.resmed.com/.well-known/openid-configuration) returned HTTP 200 with issuer `https://id-apac.resmed.com` and S256 PKCE. The [`default` authorization server](https://id-apac.resmed.com/oauth2/default/.well-known/openid-configuration) also returned HTTP 200. Discovery for the `NA` and `EU` authorization server IDs returned HTTP 404 on this host. The host was found by DNS lookup, not in an app, so its use by myAir Asia is inferred. |
+| Other APAC identity host | `id-ps-apac.resmed.com` is an Okta preview custom domain for `resmed-stg-apac`, and its organization-level discovery returned HTTP 200. Its name parallels `id-ps.resmed.eu`, which the global app labels `EU_PROD_SUPPORT`. |
+| GraphQL and REST | Unknown. Certificate-transparency results for `*.hyperdrive.myair.resmed.com` listed only `prd` and `qa` asset, GraphQL, and REST hosts. Results for `*.resmed.asia` named SSO, notification, and admin-tool hosts, and none named myAir or GraphQL. DNS lookups for guessed APAC GraphQL host names returned no records. |
+
+An APAC route still lacks the myAir authorization server ID, OAuth client ID, an accepted redirect URL, the GraphQL URL and API key, and the product label. It also lacks the MFA behavior, and evidence that the GraphQL schema matches the `NA` route's. The `myAirCountryId` claim value for these markets is also unknown. The myAir Asia APK would supply most of the static values. Any value fetched at runtime would need traffic from the app. Only a signed-in APAC account can verify MFA and GraphQL responses.
 
 ## Nightly sleep records and scores
 
