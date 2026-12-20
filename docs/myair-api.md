@@ -40,10 +40,11 @@ The [region configuration](../custom_components/resmed_myair/client/regions.py) 
 
 The integration's [setup form](../custom_components/resmed_myair/config_flow.py) exposes North America, Australia, and Asia, and Europe with email MFA. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) distinguish availability of the web and mobile clients.
 
+The separate [myAir Asia app](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) (`com.resmed.myair.apac`) serves Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, and Vietnam. It uses the `NA` route's servers, as described in [myAir Asia](#myair-asia). A user in India reported app access without web access in [issue #70](https://github.com/prestomation/resmed_myair_sensors/issues/70).
+
 | Markets outside the integration's documented coverage | Evidence and current limits |
 | --- | --- |
 | New Zealand, Argentina, Brazil, Chile, Colombia, Mexico | ResMed groups these with Australia and the US for web and mobile app availability. No account from these markets was authenticated in this investigation. |
-| Hong Kong, India, Indonesia, Japan, Malaysia, Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam | The separate [myAir Asia app](https://play.google.com/store/apps/details?id=com.resmed.myair.apac) (`com.resmed.myair.apac`) lists all of these markets and uses the `NA` route's servers. See [myAir Asia](#myair-asia). A user in India reported app access without web access in [issue #70](https://github.com/prestomation/resmed_myair_sensors/issues/70). |
 | South Africa | ResMed lists web and app availability in its Europe group. The integration's Europe route was outside this investigation's live tests. |
 
 ### myAir Asia
