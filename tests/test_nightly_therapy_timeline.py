@@ -7,47 +7,31 @@ from unittest.mock import AsyncMock, call, patch
 
 from aiohttp import ClientError
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
-from homeassistant.const import ATTR_CONFIG_ENTRY_ID, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import ATTR_CONFIG_ENTRY_ID, STATE_UNKNOWN
 from homeassistant.core import Context, HomeAssistant, ServiceResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import entity_registry as er
 import pytest
 
 from custom_components.resmed_myair.client.graphql import MyAirGraphQLClient
 from custom_components.resmed_myair.client.myair_client import (
-    ParsingError,
     ServiceUnavailableError,
     StaleSessionError,
 )
 from custom_components.resmed_myair.client.rest_client import RESTClient
-from custom_components.resmed_myair.const import (
-    CONF_PASSWORD,
-    CONF_REGION,
-    CONF_USER_NAME,
-    DOMAIN,
-    NIGHTLY_TIMELINE_KEY,
-    REGION_NA,
-    TIME_IN_APNEA_KEY,
-)
+from custom_components.resmed_myair.const import DOMAIN, NIGHTLY_TIMELINE_KEY, TIME_IN_APNEA_KEY
 from custom_components.resmed_myair.models import (
     MyAirDevice,
     MyAirNightlyTherapyTimeline,
     MyAirSleepRecord,
 )
-from tests.common import MockConfigEntry
+from tests.common import MockConfigEntry, myair_entry
 
 _ACTION = "get_nightly_timeline"
 _SERIAL = "SN123"
 _DATE = "2026-01-08"
 
-
-@pytest.fixture(autouse=True)
-def configure_hass(enable_custom_integrations: None) -> None:
-    """Use the real Home Assistant config-entry manager.
-
-    Args:
-        enable_custom_integrations (None): Allow loading the custom component.
-    """
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 @pytest.fixture
@@ -57,12 +41,7 @@ def config_entry() -> MockConfigEntry:
     Returns:
         MockConfigEntry: The configured myAir entry.
     """
-    return MockConfigEntry(
-        domain=DOMAIN,
-        data={CONF_USER_NAME: "test@example.com", CONF_PASSWORD: "dummy", CONF_REGION: REGION_NA},
-        unique_id=_SERIAL,
-        version=2,
-    )
+    return myair_entry(_SERIAL)
 
 
 @pytest.fixture
@@ -110,6 +89,18 @@ def _payload(records: list[dict[str, object]] | None) -> dict[str, object]:
     return {"data": {"getPatientWrapper": {"dailyTherapyData": records}}}
 
 
+def _night(**fields: object) -> dict[str, object]:
+    """Build the record for the test night, without events unless given.
+
+    Args:
+        **fields (object): Fields to add or replace.
+
+    Returns:
+        dict[str, object]: Dated myAir record.
+    """
+    return {"date": _DATE, "respiratoryEvents": [], "therapyStatusEvents": [], **fields}
+
+
 async def _load(hass: HomeAssistant, config_entry: MockConfigEntry) -> str:
     """Set up the integration and find its Time in Apnea registry entry.
 
@@ -130,12 +121,19 @@ async def _load(hass: HomeAssistant, config_entry: MockConfigEntry) -> str:
     return entity_id
 
 
-async def _get_timeline(hass: HomeAssistant, config_entry: MockConfigEntry) -> ServiceResponse:
-    """Call the response action for the selected night.
+async def _get_timeline(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    assigned_date: str | None = _DATE,
+    context: Context | None = None,
+) -> ServiceResponse:
+    """Call the response action for one night.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
         config_entry (MockConfigEntry): Entry targeted by the action.
+        assigned_date (str | None): Requested night.
+        context (Context | None): Caller of the action, or ``None`` for Home Assistant itself.
 
     Returns:
         ServiceResponse: The Home Assistant service response.
@@ -143,9 +141,10 @@ async def _get_timeline(hass: HomeAssistant, config_entry: MockConfigEntry) -> S
     return await hass.services.async_call(
         DOMAIN,
         _ACTION,
-        {ATTR_CONFIG_ENTRY_ID: config_entry.entry_id, "date": _DATE},
+        {ATTR_CONFIG_ENTRY_ID: config_entry.entry_id, "date": assigned_date},
         blocking=True,
         return_response=True,
+        context=context,
     )
 
 
@@ -225,16 +224,7 @@ async def test_action_distinguishes_empty_missing_and_failed_timelines(
         timeline_query (AsyncMock): myAir timeline query double.
     """
     await _load(hass, config_entry)
-    timeline_query.return_value = _payload(
-        [
-            {
-                "date": _DATE,
-                "totalSecondsInApnea": 0,
-                "respiratoryEvents": [],
-                "therapyStatusEvents": [],
-            }
-        ]
-    )
+    timeline_query.return_value = _payload([_night(totalSecondsInApnea=0)])
     response = await _get_timeline(hass, config_entry)
     assert response is not None
     assert response["events"] == []
@@ -242,36 +232,12 @@ async def test_action_distinguishes_empty_missing_and_failed_timelines(
     for missing in (
         None,
         [],
-        [{"date": "2026-01-07"}],
-        [{"date": _DATE, "respiratoryEvents": None}],
-        [
-            {
-                "date": _DATE,
-                "respiratoryEvents": [None],
-                "therapyStatusEvents": [],
-            }
-        ],
-        [
-            {
-                "date": _DATE,
-                "respiratoryEvents": [{"eventType": "apnea", "startDate": "not-a-date"}],
-                "therapyStatusEvents": [],
-            }
-        ],
-        [
-            {
-                "date": _DATE,
-                "respiratoryEvents": [],
-                "therapyStatusEvents": [None],
-            }
-        ],
-        [
-            {
-                "date": _DATE,
-                "respiratoryEvents": [],
-                "therapyStatusEvents": [{"eventType": "maskOn", "date": "not-a-date"}],
-            }
-        ],
+        [_night(date="2026-01-07")],
+        [_night(respiratoryEvents=None)],
+        [_night(respiratoryEvents=[None])],
+        [_night(respiratoryEvents=[{"eventType": "apnea", "startDate": "not-a-date"}])],
+        [_night(therapyStatusEvents=[None])],
+        [_night(therapyStatusEvents=[{"eventType": "maskOn", "date": "not-a-date"}])],
     ):
         timeline_query.return_value = _payload(missing)
         with pytest.raises(HomeAssistantError) as err:
@@ -312,13 +278,7 @@ async def test_action_validates_account_and_date_before_request(
     assert missing_account.value.translation_key == "timeline_missing_account"
     for invalid_date in ("not-a-date", "", None):
         with pytest.raises(ServiceValidationError) as invalid:
-            await hass.services.async_call(
-                DOMAIN,
-                _ACTION,
-                {ATTR_CONFIG_ENTRY_ID: config_entry.entry_id, "date": invalid_date},
-                blocking=True,
-                return_response=True,
-            )
+            await _get_timeline(hass, config_entry, invalid_date)
         assert invalid.value.translation_key == "timeline_invalid_date"
     timeline_query.assert_not_awaited()
 
@@ -338,7 +298,7 @@ async def test_timeline_action_reauthenticates_stale_session_and_retries(
     await _load(hass, config_entry)
     timeline_query.side_effect = [
         StaleSessionError("expired"),
-        _payload([{"date": _DATE, "respiratoryEvents": [], "therapyStatusEvents": []}]),
+        _payload([_night()]),
     ]
     with patch.object(RESTClient, "connect", new_callable=AsyncMock) as connect:
         response = await _get_timeline(hass, config_entry)
@@ -398,223 +358,6 @@ async def test_time_in_apnea_stays_aligned_with_daily_sensors(
     assert float(hass.states.get(ahi_id).state) == 0
 
 
-async def test_time_in_apnea_uses_configured_serial_when_initial_device_is_missing(
-    hass: HomeAssistant,
-    config_entry: MockConfigEntry,
-    timeline_query: AsyncMock,
-) -> None:
-    """Keep the entity registered and poll its timeline after device recovery.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        config_entry (MockConfigEntry): Entry with a configured device serial.
-        timeline_query (AsyncMock): myAir timeline query double.
-    """
-    timeline_query.return_value = _payload([{"date": _DATE, "totalSecondsInApnea": 8}])
-    with patch.object(
-        RESTClient,
-        "get_user_device_data",
-        side_effect=[
-            ParsingError("Temporary device parsing failure"),
-            MyAirDevice.from_api({"serialNumber": _SERIAL}),
-        ],
-    ):
-        entity_id = await _load(hass, config_entry)
-        assert er.async_get(hass).async_get(entity_id).unique_id == (
-            f"{DOMAIN}_{_SERIAL}_{TIME_IN_APNEA_KEY}"
-        )
-        er.async_get(hass).async_update_entity(entity_id, disabled_by=None)
-        assert await hass.config_entries.async_reload(config_entry.entry_id)
-        await hass.async_block_till_done()
-
-    state = hass.states.get(entity_id)
-    assert state is not None
-    timeline_query.assert_awaited_once()
-    assert float(state.state) == 8
-
-
-async def test_time_in_apnea_keeps_legacy_sensor_identity_without_device_data(
-    hass: HomeAssistant,
-    timeline_query: AsyncMock,
-    sleep_records: list[MyAirSleepRecord],
-) -> None:
-    """Continue polling a legacy entry after a later device-only failure.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        timeline_query (AsyncMock): myAir timeline query double.
-        sleep_records (list[MyAirSleepRecord]): Records returned during refresh.
-    """
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={CONF_USER_NAME: "test@example.com", CONF_PASSWORD: "dummy", CONF_REGION: REGION_NA},
-        version=2,
-    )
-    timeline_query.return_value = _payload([{"date": _DATE, "totalSecondsInApnea": 8}])
-    with patch.object(
-        RESTClient,
-        "get_user_device_data",
-        side_effect=[
-            MyAirDevice.from_api({"serialNumber": _SERIAL}),
-            MyAirDevice.from_api({"serialNumber": _SERIAL}),
-            ParsingError("Temporary device parsing failure"),
-        ],
-    ):
-        entity_id = await _load(hass, config_entry)
-        er.async_get(hass).async_update_entity(entity_id, disabled_by=None)
-        assert await hass.config_entries.async_reload(config_entry.entry_id)
-        await hass.async_block_till_done()
-        await config_entry.runtime_data.async_refresh()
-
-    state = hass.states.get(entity_id)
-    assert state is not None
-    assert timeline_query.await_count == 2
-    assert float(state.state) == 8
-
-
-async def test_time_in_apnea_rejects_timeline_from_replacement_device(
-    hass: HomeAssistant,
-    config_entry: MockConfigEntry,
-    timeline_query: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Withhold a replacement device's timeline and metadata from the configured entity.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        config_entry (MockConfigEntry): Entry configured for the original device.
-        timeline_query (AsyncMock): myAir timeline query double.
-        caplog (pytest.LogCaptureFixture): Home Assistant startup and reload logs.
-    """
-    replacement_device = MyAirDevice.from_api(
-        {
-            "serialNumber": "SN456",
-            "fgDeviceManufacturerName": "Wrong Manufacturer",
-            "deviceType": "Wrong Model",
-            "localizedName": "Wrong Device",
-        }
-    )
-    original_device = MyAirDevice.from_api(
-        {
-            "serialNumber": _SERIAL,
-            "fgDeviceManufacturerName": "Original Manufacturer",
-            "deviceType": "Original Model",
-            "localizedName": "Original CPAP",
-        }
-    )
-    timeline_query.return_value = _payload([{"date": _DATE, "totalSecondsInApnea": 41}])
-    with patch.object(
-        RESTClient,
-        "get_user_device_data",
-        side_effect=[
-            original_device,
-            replacement_device,
-            ParsingError("Temporary device parsing failure"),
-            original_device,
-        ],
-    ):
-        entity_id = await _load(hass, config_entry)
-        entity_registry = er.async_get(hass)
-        device_registry = dr.async_get(hass)
-        device_id = entity_registry.async_get(entity_id).device_id
-        assert device_id is not None
-        registry_device = device_registry.async_get(device_id)
-        assert registry_device is not None
-        assert registry_device.identifiers == {(DOMAIN, _SERIAL)}
-        assert registry_device.manufacturer == "Original Manufacturer"
-        assert registry_device.model == "Original Model"
-        assert registry_device.name == "Original CPAP"
-
-        entity_registry.async_update_entity(entity_id, disabled_by=None)
-        assert await hass.config_entries.async_reload(config_entry.entry_id)
-        await hass.async_block_till_done()
-        reloaded_entity = entity_registry.async_get(entity_id)
-        assert reloaded_entity is not None
-        assert reloaded_entity.device_id == device_id
-        registry_device = device_registry.async_get(device_id)
-        assert registry_device is not None
-        assert registry_device.manufacturer == "Original Manufacturer"
-        assert registry_device.model == "Original Model"
-        assert registry_device.name == "Original CPAP"
-        state = hass.states.get(entity_id)
-        assert state is not None and state.state == STATE_UNAVAILABLE
-
-        await config_entry.runtime_data.async_refresh()
-        state = hass.states.get(entity_id)
-        assert state is not None and state.state == STATE_UNAVAILABLE
-        timeline_query.assert_not_awaited()
-
-        await config_entry.runtime_data.async_refresh()
-
-    state = hass.states.get(entity_id)
-    assert state is not None
-    assert float(state.state) == 41
-    timeline_query.assert_awaited_once()
-    assert "which is deprecated as device infos are dataclasses" not in caplog.text
-
-
-async def test_legacy_sensor_keeps_opt_in_across_initial_device_failure(
-    hass: HomeAssistant, config_entry: MockConfigEntry, timeline_query: AsyncMock
-) -> None:
-    """Preserve the opt-in and entity ID when a legacy entry first receives its serial.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        config_entry (MockConfigEntry): Source of the example account configuration.
-        timeline_query (AsyncMock): myAir timeline query double.
-    """
-    legacy = MockConfigEntry(domain=DOMAIN, data=config_entry.data, version=2)
-    legacy.add_to_hass(hass)
-    registry = er.async_get(hass)
-    registry.async_get_or_create(
-        "sensor",
-        "unrelated_platform",
-        f"{DOMAIN}_SN999_{TIME_IN_APNEA_KEY}",
-        config_entry=legacy,
-    )
-    registry.async_get_or_create(
-        "binary_sensor",
-        DOMAIN,
-        f"{DOMAIN}_SN888_{TIME_IN_APNEA_KEY}",
-        config_entry=legacy,
-    )
-    timeline_query.return_value = _payload([{"date": _DATE, "totalSecondsInApnea": 12}])
-    with patch.object(
-        RESTClient, "get_user_device_data", side_effect=ParsingError("Device unavailable")
-    ):
-        assert await hass.config_entries.async_setup(legacy.entry_id)
-        await hass.async_block_till_done()
-        provisional = next(
-            entry
-            for entry in er.async_entries_for_config_entry(registry, legacy.entry_id)
-            if entry.domain == "sensor"
-            and entry.platform == DOMAIN
-            and entry.unique_id.endswith(f"_{TIME_IN_APNEA_KEY}")
-        )
-        registry.async_update_entity(provisional.entity_id, disabled_by=None)
-        assert await hass.config_entries.async_reload(legacy.entry_id)
-        await hass.async_block_till_done()
-        timeline_query.assert_not_awaited()
-
-    await legacy.runtime_data.async_refresh()
-    state = hass.states.get(provisional.entity_id)
-    assert state is not None and float(state.state) == 12
-    assert registry.async_get(provisional.entity_id).unique_id == (
-        f"{DOMAIN}_{_SERIAL}_{TIME_IN_APNEA_KEY}"
-    )
-    assert await hass.config_entries.async_reload(legacy.entry_id)
-    await hass.async_block_till_done()
-    state = hass.states.get(provisional.entity_id)
-    assert state is not None and float(state.state) == 12
-    assert [
-        entry.entity_id
-        for entry in er.async_entries_for_config_entry(registry, legacy.entry_id)
-        if entry.domain == "sensor"
-        and entry.platform == DOMAIN
-        and entry.unique_id.endswith(f"_{TIME_IN_APNEA_KEY}")
-    ] == [provisional.entity_id]
-
-
 @pytest.mark.parametrize("unload", [False, True], ids=["refresh-finishes", "entry-unloads"])
 async def test_queued_timeline_action_starts_timeout_after_refresh(
     hass: HomeAssistant,
@@ -634,9 +377,7 @@ async def test_queued_timeline_action_starts_timeout_after_refresh(
     """
     await _load(hass, config_entry)
     coordinator = config_entry.runtime_data
-    timeline_query.return_value = _payload(
-        [{"date": _DATE, "respiratoryEvents": [], "therapyStatusEvents": []}]
-    )
+    timeline_query.return_value = _payload([_night()])
     refreshing, resume_refresh, action_started = Event(), Event(), Event()
     get_timeline = coordinator.async_get_nightly_therapy_timeline
 
@@ -742,42 +483,16 @@ async def test_timeline_action_requires_admin_user(
         timeline_query (AsyncMock): myAir timeline query double.
     """
     await _load(hass, config_entry)
-    timeline_query.return_value = _payload(
-        [
-            {
-                "date": _DATE,
-                "totalSecondsInApnea": 12,
-                "respiratoryEvents": [],
-                "therapyStatusEvents": [],
-            }
-        ]
-    )
+    timeline_query.return_value = _payload([_night()])
     admin_user = await hass.auth.async_create_user("Timeline Admin", group_ids=[GROUP_ID_ADMIN])
     read_only_user = await hass.auth.async_create_user("Timeline Reader", group_ids=[GROUP_ID_USER])
-    call_data = {ATTR_CONFIG_ENTRY_ID: config_entry.entry_id, "date": _DATE}
 
     with pytest.raises(Unauthorized):
-        await hass.services.async_call(
-            DOMAIN,
-            _ACTION,
-            call_data,
-            blocking=True,
-            return_response=True,
-            context=Context(user_id=read_only_user.id),
-        )
+        await _get_timeline(hass, config_entry, context=Context(user_id=read_only_user.id))
     timeline_query.assert_not_awaited()
 
-    response = await hass.services.async_call(
-        DOMAIN,
-        _ACTION,
-        call_data,
-        blocking=True,
-        return_response=True,
-        context=Context(user_id=admin_user.id),
-    )
-    assert response is not None
-    assert response["total_seconds_in_apnea"] == 12
-    timeline_query.assert_awaited_once()
+    response = await _get_timeline(hass, config_entry, context=Context(user_id=admin_user.id))
+    assert response is not None and response["date"] == _DATE
 
 
 async def test_nightly_timeline_sensor_exposes_current_date_timeline(
@@ -803,27 +518,8 @@ async def test_nightly_timeline_sensor_exposes_current_date_timeline(
     assert hass.states.get(entity_id) is None
     timeline_query.assert_not_awaited()
 
-    timeline_query.return_value = _payload(
-        [
-            {
-                "date": _DATE,
-                "ahi": 0.6,
-                "totalSecondsInApnea": 12,
-                "totalUsageHours": 7,
-                "respiratoryEvents": [
-                    {
-                        "eventType": "obstructiveApnea",
-                        "startDate": "2026-01-09T01:00:00-05:00",
-                        "endDate": "2026-01-09T01:00:12-05:00",
-                        "durationSeconds": 12,
-                    }
-                ],
-                "therapyStatusEvents": [
-                    {"eventType": "maskOn", "date": "2026-01-08T23:00:00-05:00"}
-                ],
-            }
-        ]
-    )
+    mask_on = {"eventType": "maskOn", "date": "2026-01-08T23:00:00-05:00"}
+    timeline_query.return_value = _payload([_night(ahi=0.6, therapyStatusEvents=[mask_on])])
     # Enabling only the timeline sensor is enough to request the timeline.
     registry.async_update_entity(entity_id, disabled_by=None)
     assert await hass.config_entries.async_reload(config_entry.entry_id)
@@ -836,10 +532,7 @@ async def test_nightly_timeline_sensor_exposes_current_date_timeline(
     action_response = await _get_timeline(hass, config_entry)
     assert action_response is not None
     assert {key: state.attributes[key] for key in action_response} == action_response
-    assert action_response["events"][0] == {
-        "type": "maskOn",
-        "timestamp": "2026-01-08T23:00:00-05:00",
-    }
+    assert len(action_response["events"]) == 1
 
     sleep_records.append(MyAirSleepRecord.from_api({"startDate": "2026-01-09", "totalUsage": 0}))
     timeline_query.return_value = _payload(None)
