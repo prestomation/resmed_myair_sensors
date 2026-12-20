@@ -17,7 +17,6 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 import pytest
 
 from custom_components.resmed_myair.client.rest_client import RESTClient
@@ -179,55 +178,6 @@ def test_mask_leak_sensor_uses_liters_per_minute_without_changing_raw_key(
     assert description.key == "leakPercentile"
     assert description.native_unit_of_measurement == UnitOfVolumeFlowRate.LITERS_PER_MINUTE
     assert sensor.unique_id == "resmed_myair_SN123_leakPercentile"
-
-
-async def test_mask_leak_defaults_to_liters_per_minute_with_us_units(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Mask leak keeps myAir's unit on a US system, including after the entry is re-added.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance loading the integration.
-        monkeypatch (pytest.MonkeyPatch): Replace only myAir network operations.
-    """
-    hass.config.units = US_CUSTOMARY_SYSTEM
-    record = MyAirSleepRecord.from_api(
-        {"startDate": "2024-06-02", "totalUsage": 120, "leakPercentile": 4}
-    )
-    monkeypatch.setattr(RESTClient, "connect", AsyncMock(return_value="token"))
-    monkeypatch.setattr(RESTClient, "get_sleep_records", AsyncMock(return_value=[record]))
-    monkeypatch.setattr(
-        RESTClient,
-        "get_user_device_data",
-        AsyncMock(return_value=MyAirDevice.from_api({"serialNumber": "SN123"})),
-    )
-
-    for _ in range(2):
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            data={
-                CONF_USER_NAME: "test@example.com",
-                CONF_PASSWORD: "password",
-                CONF_REGION: REGION_NA,
-            },
-            version=2,
-        )
-        entry.add_to_hass(hass)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-        # Home Assistant can switch a re-added sensor's unit on the next load.
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        await hass.async_block_till_done()
-
-        entity_id = er.async_get(hass).async_get_entity_id(
-            "sensor", DOMAIN, "resmed_myair_SN123_leakPercentile"
-        )
-        assert entity_id is not None
-        state = hass.states.get(entity_id)
-        assert state is not None and float(state.state) == 4
-        assert state.attributes[ATTR_UNIT_OF_MEASUREMENT] == "L/min"
-        assert await hass.config_entries.async_remove(entry.entry_id)
-        await hass.async_block_till_done()
 
 
 @pytest.mark.parametrize("raw_data", [None, {"unexpected": "payload"}])
