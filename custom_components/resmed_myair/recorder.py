@@ -404,7 +404,7 @@ def _mask_leak_entity_ids(hass: HomeAssistant) -> list[str]:
     ]
 
 
-async def async_migrate_statistics_units(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+async def async_migrate_statistics_units(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
     """Relabel an entry's statistics that were recorded under a sensor's previous unit.
 
     Mask leak was recorded as a percentage and AHI without a unit. The stored values
@@ -416,9 +416,14 @@ async def async_migrate_statistics_units(hass: HomeAssistant, config_entry: Conf
         hass (HomeAssistant): Home Assistant instance with recorder and entity
             registry state.
         config_entry (ConfigEntry): myAir entry whose statistics are relabeled.
+
+    Returns:
+        bool: ``True`` when the relabel is done or Recorder is not loaded. ``False``
+            when the stored units could not be read, so the relabel is left for the
+            next load.
     """
     if DATA_INSTANCE not in hass.data:
-        return
+        return True
 
     changes = {
         sensor.entity_id: change
@@ -431,9 +436,13 @@ async def async_migrate_statistics_units(hass: HomeAssistant, config_entry: Conf
         stored = await recorder.async_add_executor_job(
             partial(get_metadata, hass, statistic_ids=set(changes))
         )
-    except (HomeAssistantError, SQLAlchemyError) as err:
-        _LOGGER.warning("Could not update myAir statistics units: %s", type(err).__name__)
-        return
+    except (HomeAssistantError, RuntimeError, SQLAlchemyError) as err:
+        _LOGGER.warning(
+            "Could not update myAir statistics units, will try again the next time the "
+            "integration loads: %s",
+            type(err).__name__,
+        )
+        return False
 
     for entity_id, (_, metadata) in stored.items():
         old_unit, new_unit, new_unit_class = changes[entity_id]
@@ -441,6 +450,7 @@ async def async_migrate_statistics_units(hass: HomeAssistant, config_entry: Conf
             recorder.async_update_statistics_metadata(
                 entity_id, new_unit_class=new_unit_class, new_unit_of_measurement=new_unit
             )
+    return True
 
 
 @callback

@@ -19,6 +19,7 @@ from homeassistant.components.recorder.statistics import (
     validate_statistics,
 )
 from homeassistant.components.recorder.tasks import StatisticsTask
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -789,13 +790,20 @@ async def test_unitless_ahi_statistics_continue_with_events_per_hour(
 
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.parametrize(
-    ("stored_unit", "unit_class", "metadata_fails", "expected_unit"),
+    ("stored_unit", "unit_class", "metadata_error", "expected_unit", "expected_minor_version"),
     [
-        ("%", "unitless", False, "L/min"),
-        ("m³/h", "volume_flow_rate", False, "m³/h"),
-        ("%", "unitless", True, "%"),
+        ("%", "unitless", None, "L/min", 2),
+        ("m³/h", "volume_flow_rate", None, "m³/h", 2),
+        ("%", "unitless", SQLAlchemyError("unavailable"), "%", 1),
+        (
+            "%",
+            "unitless",
+            RuntimeError("The database connection has not been established"),
+            "%",
+            1,
+        ),
     ],
-    ids=["percent", "user_unit", "database_error"],
+    ids=["percent", "user_unit", "database_error", "recorder_not_connected"],
 )
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
 async def test_upgrade_relabels_only_percent_mask_leak_statistics(
@@ -804,8 +812,9 @@ async def test_upgrade_relabels_only_percent_mask_leak_statistics(
     monkeypatch: pytest.MonkeyPatch,
     stored_unit: str,
     unit_class: str,
-    metadata_fails: bool,
+    metadata_error: Exception | None,
     expected_unit: str,
+    expected_minor_version: int,
 ) -> None:
     """Relabel mask leak statistics stored as a percentage and keep any other unit.
 
@@ -815,8 +824,11 @@ async def test_upgrade_relabels_only_percent_mask_leak_statistics(
         monkeypatch (pytest.MonkeyPatch): Patch manager for the database failure.
         stored_unit (str): Unit of the statistics before the upgrade.
         unit_class (str): Recorder unit class matching the stored unit.
-        metadata_fails (bool): Whether reading the stored units fails.
+        metadata_error (Exception | None): Error raised when reading the stored
+            units, or ``None`` when the read succeeds.
         expected_unit (str): Unit of the statistics after the upgrade.
+        expected_minor_version (int): Entry minor version after setup; a failed read
+            leaves it for the next load.
     """
     entry = _entry()
     entry.add_to_hass(hass)
@@ -841,14 +853,14 @@ async def test_upgrade_relabels_only_percent_mask_leak_statistics(
         [{"start": datetime(2026, 3, 1, 12, tzinfo=UTC), "mean": 4.0, "min": 4.0, "max": 4.0}],
     )
     await async_wait_recording_done(hass)
-    if metadata_fails:
-        monkeypatch.setattr(
-            recorder_module, "get_metadata", MagicMock(side_effect=SQLAlchemyError("unavailable"))
-        )
+    if metadata_error is not None:
+        monkeypatch.setattr(recorder_module, "get_metadata", MagicMock(side_effect=metadata_error))
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
     await async_wait_recording_done(hass)
 
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.minor_version == expected_minor_version
     (metadata,) = await recorder_mock.async_add_executor_job(list_statistic_ids, hass, {entity_id})
     assert metadata["statistics_unit_of_measurement"] == expected_unit

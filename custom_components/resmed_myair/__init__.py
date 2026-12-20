@@ -126,7 +126,9 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
         config_entry (ConfigEntry): Existing myAir entry being loaded.
 
     Returns:
-        bool: ``True`` after applying any needed migration.
+        bool: ``True`` so the entry loads. A statistics relabel that could not be read
+            keeps the entry at its previous minor version, so it is tried again on
+            the next load.
     """
     _LOGGER.debug("Migrating from version %s.%s", config_entry.version, config_entry.minor_version)
 
@@ -141,10 +143,10 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
 
     if config_entry.version == 2 and config_entry.minor_version < 2:
         _async_migrate_usage_sensors(hass, config_entry)
-        await async_migrate_statistics_units(hass, config_entry)
-        hass.config_entries.async_update_entry(config_entry, minor_version=2)
+        if await async_migrate_statistics_units(hass, config_entry):
+            hass.config_entries.async_update_entry(config_entry, minor_version=2)
 
-        _LOGGER.info("Migration to version 2.2 successful")
+            _LOGGER.info("Migration to version 2.2 successful")
 
     return True
 
