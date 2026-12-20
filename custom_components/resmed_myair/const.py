@@ -59,6 +59,8 @@ KEYS_TO_REDACT: list[str] = [
     "Username",
 ]
 
+EVENTS_PER_HOUR = "events/h"
+
 SLEEP_RECORD_INDEX_FIELDS = ("apneaIndex", "hypopneaIndex")
 
 SCORE_COMPONENT_NAMES: Mapping[str, str] = {
@@ -73,17 +75,18 @@ SCORE_COMPONENT_NAMES: Mapping[str, str] = {
 SLEEP_RECORD_SENSOR_DESCRIPTIONS: Mapping[str, SensorEntityDescription] = {
     "CPAP AHI Events Per Hour": SensorEntityDescription(
         key="ahi",
+        native_unit_of_measurement=EVENTS_PER_HOUR,
         state_class=SensorStateClass.MEASUREMENT,
     ),
     "CPAP Apnea Index": SensorEntityDescription(
         key="apneaIndex",
-        native_unit_of_measurement="events/h",
+        native_unit_of_measurement=EVENTS_PER_HOUR,
         state_class=SensorStateClass.MEASUREMENT,
         entity_registry_enabled_default=False,
     ),
     "CPAP Hypopnea Index": SensorEntityDescription(
         key="hypopneaIndex",
-        native_unit_of_measurement="events/h",
+        native_unit_of_measurement=EVENTS_PER_HOUR,
         state_class=SensorStateClass.MEASUREMENT,
         entity_registry_enabled_default=False,
     ),

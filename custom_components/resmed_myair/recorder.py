@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from functools import partial
 import logging
 from typing import Any
 
@@ -14,8 +15,10 @@ from homeassistant.components.recorder.models import (
 )
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
+    get_metadata,
     statistics_during_period,
 )
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -27,6 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .const import (
     DOMAIN,
+    EVENTS_PER_HOUR,
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     MAX_HISTORY_DAYS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
@@ -35,6 +39,15 @@ from .const import (
 from .models import MyAirSleepRecord
 
 _MASK_LEAK_UNIQUE_ID_SUFFIX = "_leakPercentile"
+# Old unit, new unit, and new unit class for sensors whose unit label changed.
+_STATISTICS_UNIT_CHANGES: Mapping[str, tuple[str | None, str, str | None]] = {
+    _MASK_LEAK_UNIQUE_ID_SUFFIX: (
+        PERCENTAGE,
+        UnitOfVolumeFlowRate.LITERS_PER_MINUTE,
+        VolumeFlowRateConverter.UNIT_CLASS,
+    ),
+    "_ahi": (None, EVENTS_PER_HOUR, None),
+}
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -391,25 +404,53 @@ def _mask_leak_entity_ids(hass: HomeAssistant) -> list[str]:
     ]
 
 
-@callback
-def async_migrate_mask_leak_statistics_metadata(hass: HomeAssistant) -> None:
-    """Relabel legacy mask leak statistics metadata to the corrected unit.
+async def async_migrate_statistics_units(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
+    """Relabel an entry's statistics that were recorded under a sensor's previous unit.
+
+    Mask leak was recorded as a percentage and AHI without a unit. The stored values
+    are already in the current units, so only the labels change. Recorder would
+    otherwise stop extending the statistics because the units do not convert.
+    Statistics in any other unit, such as one the user chose, are left alone.
 
     Args:
         hass (HomeAssistant): Home Assistant instance with recorder and entity
             registry state.
+        config_entry (ConfigEntry): myAir entry whose statistics are relabeled.
+
+    Returns:
+        bool: ``True`` when the relabel is done or Recorder is not loaded. ``False``
+            when the stored units could not be read, so the relabel is left for the
+            next load.
     """
     if DATA_INSTANCE not in hass.data:
-        return
+        return True
 
-    recorder_instance = get_instance(hass)
-
-    for entity_id in _mask_leak_entity_ids(hass):
-        recorder_instance.async_update_statistics_metadata(
-            entity_id,
-            new_unit_class=VolumeFlowRateConverter.UNIT_CLASS,
-            new_unit_of_measurement=UnitOfVolumeFlowRate.LITERS_PER_MINUTE,
+    changes = {
+        sensor.entity_id: change
+        for sensor in er.async_entries_for_config_entry(er.async_get(hass), config_entry.entry_id)
+        for suffix, change in _STATISTICS_UNIT_CHANGES.items()
+        if sensor.unique_id.endswith(suffix)
+    }
+    recorder = get_instance(hass)
+    try:
+        stored = await recorder.async_add_executor_job(
+            partial(get_metadata, hass, statistic_ids=set(changes))
         )
+    except (HomeAssistantError, RuntimeError, SQLAlchemyError) as err:
+        _LOGGER.warning(
+            "Could not update myAir statistics units, will try again the next time the "
+            "integration loads: %s",
+            type(err).__name__,
+        )
+        return False
+
+    for entity_id, (_, metadata) in stored.items():
+        old_unit, new_unit, new_unit_class = changes[entity_id]
+        if metadata["unit_of_measurement"] == old_unit:
+            recorder.async_update_statistics_metadata(
+                entity_id, new_unit_class=new_unit_class, new_unit_of_measurement=new_unit
+            )
+    return True
 
 
 @callback
@@ -424,6 +465,8 @@ def async_custom_equivalent_units(hass: HomeAssistant) -> dict[str, dict[str | N
             mask-leak unit to the supported volume flow rate unit. The value
             conversion is 1:1.
     """
+    # AHI is left out on purpose: calling no unit and events/h equivalent lets the
+    # period that spans the upgrade restore the unitless label, which stops recording.
     return {
         entity_id: {PERCENTAGE: UnitOfVolumeFlowRate.LITERS_PER_MINUTE}
         for entity_id in _mask_leak_entity_ids(hass)
