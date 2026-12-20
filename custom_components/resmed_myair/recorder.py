@@ -96,7 +96,8 @@ _STATISTIC_OPTIONS: Mapping[str, tuple[str | None, int | None]] = {
     "sleepScore": (None, None),
 }
 
-# Nightly statistics imported for every entry, keyed by the sensor key in their IDs.
+# Nightly statistics imported for every entry, keyed by sensor key. Each name matches
+# its sensor, and the statistic ID is built from it, so renaming one changes its ID.
 HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
     USAGE_KEY: HistoricalStatisticDescription(
         name="CPAP Usage",
@@ -185,18 +186,21 @@ def usage_window_records(sleep_history: Sequence[Mapping[str, Any]]) -> list[MyA
 
 def historical_statistic_id(
     serial_number: str,
-    sensor_key: str,
+    name: str,
 ) -> str:
     """Build the recorder statistic ID for a sensor historical import.
 
+    The part after the serial matches the sensor's default entity ID, such as
+    ``cpap_mask_leak``.
+
     Args:
         serial_number (str): Flow generator serial number used in entity unique IDs.
-        sensor_key (str): Sensor key or synthetic sensor key.
+        name (str): Statistic name, which is also the sensor name.
 
     Returns:
         str: Fully-qualified recorder statistic ID.
     """
-    return f"{DOMAIN}:{slugify(f'{serial_number}_{sensor_key}')}"
+    return f"{DOMAIN}:{slugify(f'{serial_number}_{name}')}"
 
 
 def usage_minutes_to_hours(usage_minutes: int) -> float:
@@ -304,11 +308,11 @@ def async_import_sleep_record_statistics(
         sleep_records (Sequence[MyAirSleepRecord]): Sleep Records from the latest
             refresh.
     """
-    for sensor_key, statistic_desc in HISTORICAL_STATISTICS.items():
+    for statistic_desc in HISTORICAL_STATISTICS.values():
         async_import_historical_statistics(
             hass,
             sleep_records,
-            historical_statistic_id(serial_number, sensor_key),
+            historical_statistic_id(serial_number, statistic_desc.name),
             statistic_desc,
         )
 
@@ -345,8 +349,8 @@ async def async_get_sleep_history_from_recorder(
         return []
 
     statistic_ids = {
-        sensor_key: historical_statistic_id(serial_number, sensor_key)
-        for sensor_key in HISTORICAL_STATISTICS
+        sensor_key: historical_statistic_id(serial_number, statistic_desc.name)
+        for sensor_key, statistic_desc in HISTORICAL_STATISTICS.items()
     }
     start_time = dt_util.now() - timedelta(days=MAX_HISTORY_DAYS)
     try:

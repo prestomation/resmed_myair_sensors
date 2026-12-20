@@ -49,9 +49,9 @@ from custom_components.resmed_myair.recorder import (
 from tests.common import MockConfigEntry, async_wait_recording_done
 
 _SERIAL = "SN123"
-_USAGE_STAT = "resmed_myair:sn123_usage"
-_AHI_STAT = "resmed_myair:sn123_ahi"
-_SCORE_STAT = "resmed_myair:sn123_sleepscore"
+_USAGE_STAT = "resmed_myair:sn123_cpap_usage"
+_AHI_STAT = "resmed_myair:sn123_cpap_ahi_events_per_hour"
+_SCORE_STAT = "resmed_myair:sn123_cpap_total_myair_score"
 
 
 @pytest.fixture

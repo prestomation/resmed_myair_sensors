@@ -206,10 +206,11 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
                 ``None`` when it has none or the serial is not known yet.
         """
         serial = _coordinator_data(self.coordinator).serial
-        if self.sensor_key not in HISTORICAL_STATISTICS or not serial:
+        statistic_desc = HISTORICAL_STATISTICS.get(self.sensor_key)
+        if statistic_desc is None or not serial:
             return None
 
-        return historical_statistic_id(serial, self.sensor_key)
+        return historical_statistic_id(serial, statistic_desc.name)
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
