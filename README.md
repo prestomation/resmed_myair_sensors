@@ -42,7 +42,7 @@ When you add the integration, pick the myAir Region for the country your myAir a
 | Americas and Asia-Pacific | North America, Australia, Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam, and (untested) New Zealand, Argentina, Brazil, Chile, Colombia, and Mexico |
 | Europe (Email MFA) | Europe and (untested) South Africa |
 
-Asian accounts use the same ResMed servers as North American and Australian accounts. Sign-in was tested with a Singapore account that had no CPAP machine. The untested countries are matched to the option for the group ResMed lists them in. If you use the integration with an account from Asia or an untested country, please [open an issue](https://github.com/prestomation/resmed_myair_sensors/issues) to report whether your sensors work.
+If you use the integration with an account from Asia or an untested country, please [open an issue](https://github.com/prestomation/resmed_myair_sensors/issues) to report whether your sensors work.
 
 ## Sensors
 
