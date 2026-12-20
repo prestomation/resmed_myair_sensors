@@ -1,11 +1,15 @@
 """Workflow-level config-flow tests for setup and reauth paths."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE
+from aiohttp import ClientError
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE, SOURCE_USER
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 import pytest
 
 from custom_components.resmed_myair import config_flow
+from custom_components.resmed_myair.client.myair_client import IncompleteAccountError
 from custom_components.resmed_myair.client.rest_client import RESTClient
 from custom_components.resmed_myair.config_flow import (
     AUTHN_SUCCESS,
@@ -18,8 +22,18 @@ from custom_components.resmed_myair.config_flow import (
     REGION_NA,
     MyAirConfigFlow,
 )
+from custom_components.resmed_myair.const import DOMAIN
 from custom_components.resmed_myair.models import MyAirDevice
 from tests.common import MockConfigEntry
+
+
+@pytest.fixture(autouse=True)
+def configure_hass(enable_custom_integrations: None) -> None:
+    """Use the real Home Assistant config-entry manager.
+
+    Args:
+        enable_custom_integrations (None): Allow loading the custom component.
+    """
 
 
 def _device(serial_number: str = "SN123") -> MyAirDevice:
@@ -246,3 +260,67 @@ async def test_reconfigure_mfa_workflow_updates_entry_and_reloads(
         CONF_DEVICE_TOKEN: "new-token",
     }
     hass.config_entries.async_schedule_reload.assert_called_once_with("existing-entry")
+
+
+@pytest.mark.parametrize("source", [SOURCE_USER, SOURCE_REAUTH, SOURCE_RECONFIGURE])
+@pytest.mark.parametrize(
+    ("earlier_login", "email_check", "reason"),
+    [
+        (False, [False], "incomplete_account_verify_email"),
+        (False, [True], "incomplete_account"),
+        (False, ClientError("unavailable"), "incomplete_account"),
+        (True, [False], "incomplete_account_verify_email"),
+    ],
+    ids=["unverified", "verified", "check_failed", "unverified_after_retry"],
+)
+async def test_incomplete_account_without_mfa_checks_current_login_email(
+    hass: HomeAssistant,
+    source: str,
+    earlier_login: bool,
+    email_check: list[bool] | ClientError,
+    reason: str,
+) -> None:
+    """Choose the abort reason from the account that just logged in, not an earlier attempt.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the real flow manager.
+        source (str): Flow source submitting the login.
+        earlier_login (bool): Whether another account's login failed first in the same flow.
+        email_check (list[bool] | ClientError): Outcome of the email-verification request.
+        reason (str): Expected abort reason.
+    """
+    credentials = {CONF_USER_NAME: "user@example.com", CONF_PASSWORD: "password"}
+    entry_data = {**credentials, CONF_REGION: REGION_NA}
+    context = {"source": source}
+    if source != SOURCE_USER:
+        entry = MockConfigEntry(domain=DOMAIN, data=entry_data, unique_id="SN123", version=2)
+        entry.add_to_hass(hass)
+        context["entry_id"] = entry.entry_id
+    if source != SOURCE_REAUTH:
+        credentials[CONF_REGION] = REGION_NA
+    # A device without a serial number returns the earlier login to its form.
+    earlier_devices = [MyAirDevice.from_api({})] if earlier_login else []
+
+    with (
+        patch.object(RESTClient, "connect", autospec=True, return_value=AUTHN_SUCCESS) as connect,
+        patch.object(
+            RESTClient,
+            "get_user_device_data",
+            side_effect=[*earlier_devices, IncompleteAccountError("onboarding")],
+        ),
+        patch.object(
+            RESTClient, "is_email_verified", autospec=True, side_effect=email_check
+        ) as is_email_verified,
+    ):
+        form = await hass.config_entries.flow.async_init(
+            DOMAIN, context=context, data=entry_data if source == SOURCE_REAUTH else None
+        )
+        if earlier_login:
+            form = await hass.config_entries.flow.async_configure(
+                form["flow_id"], credentials | {CONF_USER_NAME: "earlier@example.com"}
+            )
+            assert form["errors"] == {"base": "authentication_error"}
+        result = await hass.config_entries.flow.async_configure(form["flow_id"], credentials)
+
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, reason)
+    is_email_verified.assert_awaited_once_with(connect.await_args.args[0])

@@ -2407,6 +2407,21 @@ async def test_status_helpers_variants(
     assert result is expected
 
 
+async def test_is_email_verified_rejects_empty_response(
+    config_na: MyAirConfig, session: MagicMock
+) -> None:
+    """Report an empty email-check reply as a parsing error, which config flows handle.
+
+    Args:
+        config_na (MyAirConfig): Client configuration used by the request.
+        session (MagicMock): HTTP session stand-in supplied to the client.
+    """
+    session.get = MagicMock(return_value=make_mock_aiohttp_context_manager(None))
+
+    with pytest.raises(ParsingError):
+        await RESTClient(config_na, session).is_email_verified()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("resp_dict", "expected_substring"),
