@@ -10,7 +10,7 @@ This maintainer reference records a live integration smoke test, two Firefox cap
 | Integration configuration for Europe | `https://graphql.hyperdrive.resmed.eu/graphql` |
 | Signed-in Firefox web client and observed iOS connection | `https://graphql.prd.hyperdrive.myair.resmed.com/graphql` |
 
-The Firefox host returned HTTP 200 for all five captured operations. An authenticated comparison also ran `GetDailyTherapyData` and `GetTrends` on both the configured North American host and the Firefox host with identical variables. Both hosts returned HTTP 200, no GraphQL errors, and identical `data` for each operation. The comparison covered one North American account. Europe was outside that test.
+The Firefox host returned HTTP 200 for all five captured operations. An authenticated comparison also ran `GetDailyTherapyData` and `GetTrends` on both the configured `NA` host and the Firefox host with identical variables. Both hosts returned HTTP 200, no GraphQL errors, and identical `data` for each operation. The comparison covered one US account. Europe was outside that test.
 
 ### Identity and assets
 
@@ -21,9 +21,9 @@ The Firefox host returned HTTP 200 for all five captured operations. An authenti
 
 Public OpenID discovery returned HTTP 200 for both configured issuers and for these additional issuer URLs on the Android app's production identity host. Authentication through the alternate host was outside the test.
 
-- [North America discovery](https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
+- [`NA` route discovery](https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
 - [Europe discovery](https://id.resmed.eu/oauth2/aus2uznux2sYKTsEg417/.well-known/openid-configuration)
-- [Alternate North American issuer discovery](https://id.resmed.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
+- [Alternate `NA` issuer discovery](https://id.resmed.com/oauth2/aus4ccsxvnidQgLmA297/.well-known/openid-configuration)
 - [Alternate host's organization-level issuer discovery](https://id.resmed.com/.well-known/openid-configuration)
 
 The configured and alternate custom issuers advertised `/v1/authorize`, `/v1/token`, `/v1/userinfo`, `/v1/introspect`, and `/v1/keys` below the issuer URL. The organization-level issuer advertised the corresponding paths under `/oauth2/v1/`.
@@ -64,7 +64,7 @@ The checks below ran on December 20, 2026. They used the Android package `com.re
 | Integration smoke test | The smoke test ran with the APAC account on the integration's `NA` route. It authenticated without an MFA challenge and exchanged the session for tokens. The first GraphQL query returned `badRequest: equipmentNotAssigned`, which the client raises as `IncompleteAccountError`. That error reports the account's missing machine, not an authentication failure. |
 | Other APAC identity hosts | `id-apac.resmed.com` is an Okta custom domain for a separate `resmed-ext-apac` organization, and `id-ps-apac.resmed.com` is an Okta preview domain for `resmed-stg-apac`. Both served [organization-level discovery](https://id-apac.resmed.com/.well-known/openid-configuration). Neither appears in the APAC package's configuration or in the app's logged requests. |
 
-The Singapore account authenticated through the same identity host, authorization server, client ID, and GraphQL host as North American accounts. India and Taiwan used the same configuration, registration, and identity hosts. The other eight markets in the app's list were not selected. The app ships one production configuration, so they are expected to use the same hosts, and accounts from all eleven markets to work with the `NA` route. Sleep Record and device fields for an APAC account with a machine remain unverified, as does MFA after a correct password outside Singapore.
+The Singapore account authenticated through the same identity host, authorization server, client ID, and GraphQL host as the US account. India and Taiwan used the same configuration, registration, and identity hosts. The other eight markets in the app's list were not selected. The app ships one production configuration, so they are expected to use the same hosts, and accounts from all eleven markets to work with the `NA` route. Sleep Record and device fields for an APAC account with a machine remain unverified, as does MFA after a correct password outside Singapore.
 
 ## Nightly sleep records and scores
 

@@ -39,7 +39,7 @@ When you add the integration, pick the myAir Region for the country your myAir a
 
 | myAir Region to choose | Where your myAir account was created |
 | --- | --- |
-| Americas and Asia-Pacific | North America, Australia, Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam, New Zealand, Argentina, Brazil, Chile, Colombia, and Mexico |
+| Americas and Asia-Pacific | the United States, Canada, Mexico, Australia, Hong Kong, India, Indonesia, Japan, Malaysia, the Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam, New Zealand, Argentina, Brazil, Chile, and Colombia |
 | Europe (Email MFA) | Europe and South Africa |
 
 If the integration doesn't work with your country's myAir account, please [open an issue](https://github.com/prestomation/resmed_myair_sensors/issues) and say which country your account is from.
