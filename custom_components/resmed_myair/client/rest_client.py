@@ -302,39 +302,47 @@ class RESTClient(MyAirClient):
             typed_records.append(MyAirSleepRecord.from_api(record))
         return typed_records
 
-    async def get_nightly_therapy_timeline(
-        self, assigned_date: dt.date
-    ) -> MyAirNightlyTherapyTimeline | None:
-        """Fetch one timeline by its myAir-assigned date.
+    async def get_nightly_therapy_timelines(
+        self, start_date: dt.date, end_date: dt.date
+    ) -> tuple[MyAirNightlyTherapyTimeline, ...]:
+        """Fetch the timelines for a range of myAir-assigned dates in one request.
 
         Args:
-            assigned_date (dt.date): Date assigned to the night by myAir.
+            start_date (dt.date): First assigned date to include.
+            end_date (dt.date): Last assigned date to include.
 
         Returns:
-            MyAirNightlyTherapyTimeline | None: The matching timeline, if present.
+            tuple[MyAirNightlyTherapyTimeline, ...]: Timelines myAir has for those dates.
 
         Raises:
             ParsingError: The timeline response could not be interpreted.
         """
-        iso_date = assigned_date.isoformat()
         result = await self._graphql.query(
             "GetDailyTherapyData",
             _NIGHTLY_THERAPY_QUERY,
-            variables={"startDate": iso_date, "endDate": iso_date},
+            variables={"startDate": start_date.isoformat(), "endDate": end_date.isoformat()},
         )
         data = _required_mapping(result.get("data"), "Invalid nightly timeline response")
         wrapper = _required_mapping(data.get("getPatientWrapper"), "Invalid timeline patient")
         timelines = wrapper.get("dailyTherapyData")
         if timelines is None and "dailyTherapyData" in wrapper:
-            return None
+            return ()
         if not isinstance(timelines, list):
             raise ParsingError("Invalid or missing nightly timeline list")
 
-        for raw in timelines:
-            record = _required_mapping(raw, "Invalid nightly timeline record")
-            if record.get("date") == iso_date:
-                return MyAirNightlyTherapyTimeline.from_api(assigned_date, record)
-        return None
+        requested = {
+            night.isoformat(): night
+            for night in (
+                start_date + dt.timedelta(days=offset)
+                for offset in range((end_date - start_date).days + 1)
+            )
+        }
+        records = [_required_mapping(raw, "Invalid nightly timeline record") for raw in timelines]
+        return tuple(
+            MyAirNightlyTherapyTimeline.from_api(requested[iso_date], record)
+            for record in records
+            if isinstance(iso_date := record.get("date"), str) and iso_date in requested
+        )
 
     async def get_user_device_data(self, initial: bool = False) -> MyAirDevice:
         """Fetch and normalize the account's assigned flow-generator device.

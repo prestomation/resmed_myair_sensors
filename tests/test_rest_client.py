@@ -602,6 +602,32 @@ async def test_timeline_request_selects_summary_and_event_fields(
     assert set(selection["status"].split()) == {"date", "eventType"}
 
 
+async def test_timeline_range_keeps_only_requested_nights(
+    myair: _MyAir, client: RESTClient
+) -> None:
+    """Return every night in the range and ignore records without a requested date.
+
+    Args:
+        myair (_MyAir): Scripted myAir endpoints.
+        client (RESTClient): Client under test.
+    """
+    dates = ["2026-01-05", "2026-01-06", None, "not-a-date", "2026-01-08", "2026-01-09"]
+    myair.replies["graphql"] = {
+        "data": {"getPatientWrapper": {"dailyTherapyData": [{"date": item} for item in dates]}}
+    }
+
+    timelines = await client.get_nightly_therapy_timelines(dt.date(2026, 1, 6), _NIGHT)
+
+    assert [timeline.assigned_date.isoformat() for timeline in timelines] == [
+        "2026-01-06",
+        "2026-01-08",
+    ]
+    assert myair.requests[-1][2]["json"]["variables"] == {
+        "startDate": "2026-01-06",
+        "endDate": "2026-01-08",
+    }
+
+
 async def test_sleep_record_request_covers_the_last_month(
     myair: _MyAir, client: RESTClient, freezer: FrozenDateTimeFactory
 ) -> None:

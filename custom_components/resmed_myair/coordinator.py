@@ -41,12 +41,16 @@ from .models import MyAirCoordinatorData, MyAirDevice, MyAirNightlyTherapyTimeli
 from .recorder import (
     async_get_sleep_history_from_recorder,
     async_import_sleep_record_statistics,
+    async_import_timeline_statistics,
     normalize_sleep_history,
     usage_window_records,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 _TIMELINE_TIMEOUT_SECONDS = 20
+# Nights requested at a refresh that returned the same Sleep Records as the last full
+# import. A week picks up later timeline changes in a small response.
+_TIMELINE_REFRESH_NIGHTS = 7
 _PROVISIONAL_MARKER = "entry-"
 TIMELINE_REQUEST_ERRORS = (
     AuthenticationError,
@@ -129,6 +133,10 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         self._history_recovered: bool = False
         # Sleep Records last handed to the statistics import, to skip unchanged refreshes.
         self._imported_sleep_records: list[dict[str, Any]] | None = None
+        # Timelines last handed to the statistics import, to skip unchanged nights.
+        self._imported_timelines: dict[date, MyAirNightlyTherapyTimeline] = {}
+        # Sleep Records whose nights all had their timelines requested and imported.
+        self._timeline_sleep_records: tuple[MyAirSleepRecord, ...] | None = None
         self._client_lock = Lock()
         self._serial: str | None = config_entry.unique_id
         self._adopted_serial: str | None = None
@@ -266,17 +274,49 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         data = MyAirCoordinatorData(device=device, sleep_records=sleep_records, serial=self._serial)
         latest = data.latest_sleep_record
         if latest and latest.start_date and self._timeline_sensor_enabled():
+            timeline = await self._async_update_timelines(sleep_records, latest.start_date)
+            return replace(data, nightly_timeline=timeline)
+        return data
+
+    async def _async_update_timelines(
+        self, sleep_records: tuple[MyAirSleepRecord, ...], latest: date
+    ) -> MyAirNightlyTherapyTimeline | None:
+        """Import recent timelines and return the one for the Current Data Date.
+
+        Every Sleep Record night is requested until that import succeeds, and again when
+        the Sleep Records change, such as after a late upload of several nights. Other
+        refreshes request only the last week. If a range fails, the latest night is
+        requested alone so the timeline sensors stay current.
+
+        Args:
+            sleep_records (tuple[MyAirSleepRecord, ...]): Sleep Records from this refresh.
+            latest (date): Current Data Date.
+
+        Returns:
+            MyAirNightlyTherapyTimeline | None: Timeline for the latest night, if
+                myAir returned one.
+        """
+        oldest = min(record.start_date for record in sleep_records if record.start_date)
+        start = oldest
+        if sleep_records == self._timeline_sleep_records:
+            start = max(oldest, latest - timedelta(days=_TIMELINE_REFRESH_NIGHTS - 1))
+        for first_night in dict.fromkeys((start, latest)):
             try:
                 async with timeout(_TIMELINE_TIMEOUT_SECONDS):
-                    timeline = await self.myair_client.get_nightly_therapy_timeline(
-                        latest.start_date
+                    timelines = await self.myair_client.get_nightly_therapy_timelines(
+                        first_night, latest
                     )
             except TIMELINE_REQUEST_ERRORS as err:
-                _LOGGER.debug("Nightly Therapy Timeline lookup failed: %s", type(err).__name__)
-            else:
-                if timeline is not None:
-                    return replace(data, nightly_timeline=timeline)
-        return data
+                _LOGGER.debug(
+                    "Nightly Therapy Timeline lookup from %s failed: %s",
+                    first_night,
+                    type(err).__name__,
+                )
+                continue
+            if self._import_timeline_statistics(timelines) and first_night == oldest:
+                self._timeline_sleep_records = sleep_records
+            return next((item for item in timelines if item.assigned_date == latest), None)
+        return None
 
     def _import_statistics(self, sleep_records: tuple[MyAirSleepRecord, ...]) -> None:
         """Queue this refresh's Sleep Records for Recorder statistics.
@@ -310,6 +350,40 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         except HomeAssistantError as err:
             self._imported_sleep_records = None
             _LOGGER.warning("Could not import myAir history into Recorder: %s", type(err).__name__)
+
+    def _import_timeline_statistics(self, timelines: Sequence[MyAirNightlyTherapyTimeline]) -> bool:
+        """Queue this refresh's new and changed timelines for Recorder statistics.
+
+        A refresh that finishes after the coordinator shut down imports nothing.
+
+        Args:
+            timelines (Sequence[MyAirNightlyTherapyTimeline]): Timelines attributed to
+                the Configured CPAP Device by this refresh.
+
+        Returns:
+            bool: True when myAir returned timelines and none still needs importing.
+        """
+        if self._shutdown_requested or not self._serial or not timelines:
+            return False
+        # The importer drops a future-dated night, so it must not count as imported.
+        today = dt_util.now().date()
+        changed = [
+            timeline
+            for timeline in timelines
+            if timeline.assigned_date <= today
+            and timeline != self._imported_timelines.get(timeline.assigned_date)
+        ]
+        if not changed:
+            return True
+        try:
+            async_import_timeline_statistics(self.hass, self._serial, changed)
+        except HomeAssistantError as err:
+            _LOGGER.warning(
+                "Could not import myAir timelines into Recorder: %s", type(err).__name__
+            )
+            return False
+        self._imported_timelines |= {timeline.assigned_date: timeline for timeline in changed}
+        return True
 
     def _update_device_identity(self, device: MyAirDevice | None) -> bool:
         """Decide whether this refresh's myAir data belongs to the Configured CPAP Device.

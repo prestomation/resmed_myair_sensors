@@ -1,5 +1,6 @@
 """Recorder platform support for resmed_myair statistics."""
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -19,7 +20,7 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfVolumeFlowRate
+from homeassistant.const import PERCENTAGE, UnitOfTime, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -36,9 +37,10 @@ from .const import (
     SCORE_COMPONENT_NAMES,
     SLEEP_RECORD_INDEX_FIELDS,
     SLEEP_RECORD_SENSOR_DESCRIPTIONS,
+    TIME_IN_APNEA_KEY,
     USAGE_KEY,
 )
-from .models import MyAirSleepRecord
+from .models import MyAirNightlyTherapyTimeline, MyAirSleepRecord
 
 _MASK_LEAK_UNIQUE_ID_SUFFIX = "_leakPercentile"
 # Old unit, new unit, and new unit class for sensors whose unit label changed.
@@ -124,6 +126,33 @@ HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
     },
 }
 
+# myAir respiratory event types counted for each night, with their statistic names.
+# No sensor reports these. Renaming one changes its statistic ID.
+_EVENT_COUNT_NAMES: Mapping[str, str] = {
+    "obstructiveApnea": "CPAP Obstructive Apneas",
+    "centralApnea": "CPAP Central Apneas",
+    "hypopnea": "CPAP Hypopneas",
+}
+
+# Nightly statistics that need a Nightly Therapy Timeline. They are kept apart from
+# HISTORICAL_STATISTICS because saved Sleep Record history is recovered from those.
+TIMELINE_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
+    TIME_IN_APNEA_KEY: HistoricalStatisticDescription(
+        name="CPAP Time in Apnea",
+        unit_of_measurement=UnitOfTime.SECONDS,
+        value_fn=_record_number(TIME_IN_APNEA_KEY),
+        unit_class=DurationConverter.UNIT_CLASS,
+    ),
+    **{
+        f"{event_type}Count": HistoricalStatisticDescription(
+            name=name,
+            unit_of_measurement=None,
+            value_fn=_record_number(f"{event_type}Count"),
+        )
+        for event_type, name in _EVENT_COUNT_NAMES.items()
+    },
+}
+
 
 def normalize_sleep_history(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Normalize dates and usage minutes, then sort history by date.
@@ -195,12 +224,12 @@ def historical_statistic_id(
 ) -> str:
     """Build the recorder statistic ID for a sensor historical import.
 
-    The part after the serial matches the sensor's default entity ID, such as
-    ``cpap_mask_leak``.
+    The part after the serial matches the default entity ID of a sensor with the same
+    name, such as ``cpap_mask_leak``.
 
     Args:
         serial_number (str): Flow generator serial number used in entity unique IDs.
-        name (str): Statistic name, which is also the sensor name.
+        name (str): Statistic name, which is also the sensor name if it has one.
 
     Returns:
         str: Fully-qualified recorder statistic ID.
@@ -293,7 +322,7 @@ def async_import_historical_statistics(
         metadata,
         # One row per night, so Home Assistant can average nights by week or month.
         [
-            StatisticData(start=_local_midnight(day), mean=value, min=value, max=value)
+            StatisticData(start=_night_timestamp(day), mean=value, min=value, max=value)
             for day, value in values.items()
         ],
     )
@@ -322,16 +351,62 @@ def async_import_sleep_record_statistics(
         )
 
 
-def _local_midnight(day: date) -> datetime:
+@callback
+def async_import_timeline_statistics(
+    hass: HomeAssistant,
+    serial_number: str,
+    timelines: Sequence[MyAirNightlyTherapyTimeline],
+) -> None:
+    """Queue each night's time in apnea and event counts for Recorder.
+
+    Event counts are left out for a night when myAir did not supply reliable event
+    lists, so a count already saved for that night is kept.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance with Recorder access.
+        serial_number (str): Configured CPAP Device serial used in statistic IDs.
+        timelines (Sequence[MyAirNightlyTherapyTimeline]): Timelines from the latest
+            refresh.
+    """
+    records: list[MyAirSleepRecord] = []
+    for timeline in timelines:
+        night: dict[str, Any] = {
+            "startDate": timeline.assigned_date.isoformat(),
+            TIME_IN_APNEA_KEY: timeline.total_seconds_in_apnea,
+        }
+        if timeline.events is not None:
+            counts = Counter(event.event_type for event in timeline.events)
+            night |= {f"{event_type}Count": counts[event_type] for event_type in _EVENT_COUNT_NAMES}
+        records.append(MyAirSleepRecord.from_api(night))
+    for statistic_desc in TIMELINE_STATISTICS.values():
+        async_import_historical_statistics(
+            hass,
+            records,
+            historical_statistic_id(serial_number, statistic_desc.name),
+            statistic_desc,
+        )
+
+
+def _night_timestamp(day: date) -> datetime:
     """Return the Recorder timestamp for a myAir Sleep Record date.
+
+    The time is fixed at 10:00 UTC, so importing a night again after the Home Assistant
+    time zone changes replaces its row instead of adding another. 10:00 UTC falls on
+    the same date in every zone from UTC-10 to UTC+13. Outside that range, the time is
+    moved only as far as needed to stay within the night's local day, so the night
+    keeps its date. A night can still get two rows when the time zone moves to or from
+    such a zone, because no single instant falls on the same date everywhere.
 
     Args:
         day (date): Date assigned by myAir.
 
     Returns:
-        datetime: Start of that date in the Home Assistant timezone.
+        datetime: 10:00 UTC on that date, adjusted to fall on ``day`` in the Home
+            Assistant time zone when needed.
     """
-    return datetime.combine(day, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    midnight = datetime.combine(day, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    fixed = datetime.combine(day, time(10), tzinfo=dt_util.UTC)
+    return min(max(fixed, midnight), midnight + timedelta(hours=23))
 
 
 async def async_get_sleep_history_from_recorder(
