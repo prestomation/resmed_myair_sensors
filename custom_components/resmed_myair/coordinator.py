@@ -130,6 +130,8 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         self._history_recovered: bool = False
         # Sleep Records last handed to the statistics import, to skip unchanged refreshes.
         self._imported_sleep_records: list[dict[str, Any]] | None = None
+        # Timeline last handed to the statistics import, to skip unchanged refreshes.
+        self._imported_timeline: MyAirNightlyTherapyTimeline | None = None
         self._client_lock = Lock()
         self._serial: str | None = config_entry.unique_id
         self._adopted_serial: str | None = None
@@ -316,13 +318,17 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
     def _import_timeline_statistics(self, timeline: MyAirNightlyTherapyTimeline) -> None:
         """Queue this refresh's timeline for Recorder statistics.
 
-        A refresh that finishes after the coordinator shut down imports nothing.
+        The import runs only when the timeline differs from the last import. A
+        refresh that finishes after the coordinator shut down imports nothing.
 
         Args:
             timeline (MyAirNightlyTherapyTimeline): Timeline attributed to the
                 Configured CPAP Device by this refresh.
         """
-        if self._shutdown_requested or not self._serial:
+        if self._shutdown_requested or not self._serial or timeline == self._imported_timeline:
+            return
+        # The importer drops a future-dated night, so it must not count as imported.
+        if timeline.assigned_date > dt_util.now().date():
             return
         try:
             async_import_timeline_statistics(self.hass, self._serial, timeline)
@@ -330,6 +336,8 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             _LOGGER.warning(
                 "Could not import the myAir timeline into Recorder: %s", type(err).__name__
             )
+        else:
+            self._imported_timeline = timeline
 
     def _update_device_identity(self, device: MyAirDevice | None) -> bool:
         """Decide whether this refresh's myAir data belongs to the Configured CPAP Device.

@@ -105,6 +105,72 @@ def import_statistics(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return double
 
 
+@pytest.fixture
+def timeline_query(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Serve a timeline for the newest night from the patched myAir client.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the timeline response.
+
+    Returns:
+        AsyncMock: Timeline request whose ``return_value`` a test can replace.
+    """
+    query = AsyncMock(return_value=_timeline(41))
+    monkeypatch.setattr(RESTClient, "get_nightly_therapy_timeline", query)
+    return query
+
+
+@pytest.fixture
+def import_timeline(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Replace the timeline statistics import so a test can count or fail it.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the import.
+
+    Returns:
+        MagicMock: Double called with Home Assistant, the serial, and a timeline.
+    """
+    double = MagicMock()
+    monkeypatch.setattr(coordinator_module, "async_import_timeline_statistics", double)
+    return double
+
+
+def _timeline(seconds: int, event_types: list[str] | None = None) -> MyAirNightlyTherapyTimeline:
+    """Build the timeline myAir returns for the newest night.
+
+    Args:
+        seconds (int): Time in apnea.
+        event_types (list[str] | None): Respiratory events, or ``None`` when myAir
+            supplied no event lists.
+
+    Returns:
+        MyAirNightlyTherapyTimeline: Parsed timeline for 2026-03-03.
+    """
+    raw: dict[str, Any] = {"totalSecondsInApnea": seconds}
+    if event_types is not None:
+        raw["respiratoryEvents"] = [
+            {"eventType": event_type, "startDate": "2026-03-03T01:00:00Z"}
+            for event_type in event_types
+        ]
+        raw["therapyStatusEvents"] = []
+    return MyAirNightlyTherapyTimeline.from_api(date(2026, 3, 3), raw)
+
+
+def _enable_time_in_apnea(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    """Register the opt-in CPAP Time in Apnea sensor as enabled before setup.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance that owns the entry.
+        entry (MockConfigEntry): Entry that is not set up yet.
+
+    Returns:
+        str: Entity ID of the sensor.
+    """
+    unique_id = f"{DOMAIN}_{_SERIAL}_{TIME_IN_APNEA_KEY}"
+    registry = er.async_get(hass)
+    return registry.async_get_or_create("sensor", DOMAIN, unique_id, config_entry=entry).entity_id
+
+
 def _entry(hass: HomeAssistant) -> MockConfigEntry:
     """Add a myAir entry for the configured CPAP device.
 
@@ -208,19 +274,27 @@ async def _imported_statistics(hass: HomeAssistant) -> dict[str, dict[str, float
 
 @pytest.mark.usefixtures("enable_custom_integrations", "myair")
 async def test_unchanged_refresh_skips_history_save_and_statistics_import(
-    hass: HomeAssistant, import_statistics: MagicMock, records: list[dict[str, Any]]
+    hass: HomeAssistant,
+    import_statistics: MagicMock,
+    import_timeline: MagicMock,
+    timeline_query: AsyncMock,
+    records: list[dict[str, Any]],
 ) -> None:
-    """Save history and import statistics only when a refresh changes the Sleep Records.
+    """Save history and import statistics only when a refresh changes their myAir data.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
         import_statistics (MagicMock): Double for the statistics import.
+        import_timeline (MagicMock): Double for the timeline statistics import.
+        timeline_query (AsyncMock): Timeline returned at each refresh.
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
     """
+    entry = _entry(hass)
+    _enable_time_in_apnea(hass, entry)
     with patch.object(
         Store, "async_save", autospec=True, side_effect=Store.async_save
     ) as save_history:
-        await _setup(hass, _entry(hass))
+        await _setup(hass, entry)
         assert (save_history.call_count, import_statistics.call_count) == (1, 1)
 
         await _force_poll(hass)
@@ -230,6 +304,12 @@ async def test_unchanged_refresh_skips_history_save_and_statistics_import(
         records[2]["totalUsage"] = 150
         await _force_poll(hass)
         assert (save_history.call_count, import_statistics.call_count) == (2, 2)
+        import_timeline.assert_called_once()
+
+        timeline_query.return_value = _timeline(45)
+        await _force_poll(hass)
+        assert (save_history.call_count, import_statistics.call_count) == (2, 2)
+        assert import_timeline.call_count == 2
     _, saved = save_history.call_args.args
     assert saved[2]["totalUsage"] == 150
 
@@ -262,53 +342,43 @@ async def test_refresh_imports_statistics_with_ahi_sensor_disabled(hass: HomeAss
 # Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
 async def test_enabled_timeline_sensor_imports_apnea_time_and_event_counts(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant, timeline_query: AsyncMock
 ) -> None:
     """Import the latest night's timeline, keeping saved counts when events go missing.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the timeline response.
+        timeline_query (AsyncMock): Timeline returned at each refresh.
     """
-    night = date(2026, 3, 3)
-    start = "2026-03-03T01:00:00Z"
-    payload: dict[str, Any] = {
-        "totalSecondsInApnea": 41,
-        "respiratoryEvents": [
-            {"eventType": event_type, "startDate": start}
-            for event_type in ("obstructiveApnea", "obstructiveApnea", "hypopnea")
-        ],
-        "therapyStatusEvents": [{"eventType": "maskOn", "date": start}],
-    }
-    query = AsyncMock(return_value=MyAirNightlyTherapyTimeline.from_api(night, payload))
-    monkeypatch.setattr(RESTClient, "get_nightly_therapy_timeline", query)
+
+    async def imported() -> dict[str, float | None]:
+        """Read the night's value for each timeline statistic.
+
+        Returns:
+            dict[str, float | None]: Value saved for 2026-03-03 by statistic ID.
+        """
+        statistics = await _imported_statistics(hass)
+        return {key: statistics[key]["2026-03-03"] for key in _TIMELINE_STATS}
+
+    events = ["obstructiveApnea"] * 3 + ["centralApnea"] * 2 + ["hypopnea"]
+    timeline_query.return_value = _timeline(41, events)
     entry = _entry(hass)
-    sensor = er.async_get(hass).async_get_or_create(
-        "sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_{TIME_IN_APNEA_KEY}", config_entry=entry
-    )
+    entity_id = _enable_time_in_apnea(hass, entry)
     await _setup(hass, entry)
 
-    counts = {
-        _OBSTRUCTIVE_STAT: {"2026-03-03": 2.0},
-        _CENTRAL_STAT: {"2026-03-03": 0.0},
-        _HYPOPNEA_STAT: {"2026-03-03": 1.0},
-    }
-    imported = await _imported_statistics(hass)
-    assert {key: imported[key] for key in _TIMELINE_STATS} == {
-        _TIME_IN_APNEA_STAT: {"2026-03-03": 41.0},
-        **counts,
-    }
-    state = hass.states.get(sensor.entity_id)
+    counts = {_OBSTRUCTIVE_STAT: 3.0, _CENTRAL_STAT: 2.0, _HYPOPNEA_STAT: 1.0}
+    assert await imported() == {_TIME_IN_APNEA_STAT: 41.0, **counts}
+    state = hass.states.get(entity_id)
     assert state is not None
     assert state.attributes["historical_statistic_id"] == _TIME_IN_APNEA_STAT
 
-    query.return_value = MyAirNightlyTherapyTimeline.from_api(night, {"totalSecondsInApnea": 45})
+    timeline_query.return_value = _timeline(45)
     await _force_poll(hass)
-    imported = await _imported_statistics(hass)
-    assert {key: imported[key] for key in _TIMELINE_STATS} == {
-        _TIME_IN_APNEA_STAT: {"2026-03-03": 45.0},
-        **counts,
-    }
+    assert await imported() == {_TIME_IN_APNEA_STAT: 45.0, **counts}
+
+    timeline_query.return_value = _timeline(0, [])
+    await _force_poll(hass)
+    assert await imported() == dict.fromkeys(_TIMELINE_STATS, 0.0)
 
 
 # Recorder must create its database before the Home Assistant fixture starts.
@@ -475,25 +545,36 @@ async def test_full_history_drops_the_oldest_night(
     assert entry.runtime_data.sleep_history == nights[1:]
 
 
-@pytest.mark.usefixtures("enable_custom_integrations", "myair")
+@pytest.mark.usefixtures("enable_custom_integrations", "myair", "timeline_query")
 async def test_failed_statistics_import_is_retried_at_next_refresh(
-    hass: HomeAssistant, import_statistics: MagicMock, caplog: pytest.LogCaptureFixture
+    hass: HomeAssistant,
+    import_statistics: MagicMock,
+    import_timeline: MagicMock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Import unchanged Sleep Records again after the previous import failed.
+    """Import unchanged myAir data again after the previous import failed.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
         import_statistics (MagicMock): Double for the statistics import.
+        import_timeline (MagicMock): Double for the timeline statistics import.
         caplog (pytest.LogCaptureFixture): Captured log messages for the failure.
     """
     import_statistics.side_effect = [HomeAssistantError("rejected"), None]
-    await _setup(hass, _entry(hass))
+    import_timeline.side_effect = [HomeAssistantError("rejected"), None]
+    entry = _entry(hass)
+    entity_id = _enable_time_in_apnea(hass, entry)
+    await _setup(hass, entry)
     assert "Could not import myAir history into Recorder: HomeAssistantError" in caplog.text
+    assert "Could not import the myAir timeline into Recorder: HomeAssistantError" in caplog.text
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "41"
 
     await _force_poll(hass)
     await _force_poll(hass)
 
-    assert import_statistics.call_count == 2
+    assert (import_statistics.call_count, import_timeline.call_count) == (2, 2)
 
 
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
@@ -633,17 +714,22 @@ async def test_force_poll_finishing_after_reload_does_not_import(
     hass: HomeAssistant,
     monkeypatch: pytest.MonkeyPatch,
     import_statistics: MagicMock,
+    import_timeline: MagicMock,
+    timeline_query: AsyncMock,
     records: list[dict[str, Any]],
 ) -> None:
-    """Skip the statistics import for a force poll that finishes after its entry reloads.
+    """Skip both statistics imports for a force poll that finishes after its entry reloads.
 
     Args:
         hass (HomeAssistant): Home Assistant instance running the entry.
         monkeypatch (pytest.MonkeyPatch): Patch manager for the myAir client.
         import_statistics (MagicMock): Double for the statistics import.
+        import_timeline (MagicMock): Double for the timeline statistics import.
+        timeline_query (AsyncMock): Timeline returned at each refresh.
         records (list[dict[str, Any]]): Sleep Records returned at each refresh.
     """
     entry = _entry(hass)
+    _enable_time_in_apnea(hass, entry)
     await _setup(hass, entry)
     import_statistics.assert_called_once()
 
@@ -679,16 +765,19 @@ async def test_force_poll_finishing_after_reload_does_not_import(
     records[2]["totalUsage"] = 180
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert import_statistics.call_count == 2
+    assert (import_statistics.call_count, import_timeline.call_count) == (2, 2)
 
+    # Changed, so only the shutdown check can stop the old coordinator's import.
+    timeline_query.return_value = _timeline(45)
     release.set()
     await asyncio.wait_for(poll, 5)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert import_statistics.call_count == 2
+    assert timeline_query.await_count == 3
+    assert (import_statistics.call_count, import_timeline.call_count) == (2, 2)
 
 
 # Recorder must create its database before the Home Assistant fixture starts.
-@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair", "timeline_query")
 async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midnight(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -700,21 +789,19 @@ async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midni
     """
     freezer.move_to(datetime.combine(date(2026, 3, 2), time(12), tzinfo=dt_util.DEFAULT_TIME_ZONE))
     entry = _entry(hass)
+    _enable_time_in_apnea(hass, entry)
     await _setup(hass, entry)
-    assert (await _imported_statistics(hass))[_USAGE_STAT] == {
-        "2026-03-01": 7.0,
-        "2026-03-02": 0.0,
-    }
+    imported = await _imported_statistics(hass)
+    assert imported[_USAGE_STAT] == {"2026-03-01": 7.0, "2026-03-02": 0.0}
+    assert _TIME_IN_APNEA_STAT not in imported
 
     freezer.move_to(
         datetime.combine(date(2026, 3, 3), time(0, 30), tzinfo=dt_util.DEFAULT_TIME_ZONE)
     )
     await _force_poll(hass)
-    assert (await _imported_statistics(hass))[_USAGE_STAT] == {
-        "2026-03-01": 7.0,
-        "2026-03-02": 0.0,
-        "2026-03-03": 2.0,
-    }
+    imported = await _imported_statistics(hass)
+    assert imported[_USAGE_STAT] == {"2026-03-01": 7.0, "2026-03-02": 0.0, "2026-03-03": 2.0}
+    assert imported[_TIME_IN_APNEA_STAT] == {"2026-03-03": 41.0}
 
 
 # Recorder must create its database before the Home Assistant fixture starts.
