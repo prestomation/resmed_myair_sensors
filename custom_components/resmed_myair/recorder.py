@@ -96,7 +96,16 @@ _STATISTIC_OPTIONS: Mapping[str, tuple[str | None, int | None]] = {
     "sleepScore": (None, None),
 }
 
-# Nightly statistics imported for every entry, keyed by the sensor key in their IDs.
+# Statistic ID endings for fields whose myAir name misdescribes or obscures the value;
+# myAir reports leakPercentile in L/min. Other statistics use the sensor key.
+_STATISTIC_ID_KEYS: Mapping[str, str] = {
+    "leakPercentile": "mask_leak",
+    "maskPairCount": "mask_on_off_count",
+}
+# Statistic names that say more than the sensor name.
+_STATISTIC_NAMES: Mapping[str, str] = {"maskPairCount": "CPAP Mask On/Off Count"}
+
+# Nightly statistics imported for every entry, keyed by sensor key.
 HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
     USAGE_KEY: HistoricalStatisticDescription(
         name="CPAP Usage",
@@ -107,7 +116,7 @@ HISTORICAL_STATISTICS: Mapping[str, HistoricalStatisticDescription] = {
     ),
     **{
         description.key: HistoricalStatisticDescription(
-            name=name,
+            name=_STATISTIC_NAMES.get(description.key, name),
             unit_of_measurement=description.native_unit_of_measurement,
             value_fn=_record_number(description.key),
             unit_class=_STATISTIC_OPTIONS[description.key][0],
@@ -196,7 +205,8 @@ def historical_statistic_id(
     Returns:
         str: Fully-qualified recorder statistic ID.
     """
-    return f"{DOMAIN}:{slugify(f'{serial_number}_{sensor_key}')}"
+    id_key = _STATISTIC_ID_KEYS.get(sensor_key, sensor_key)
+    return f"{DOMAIN}:{slugify(f'{serial_number}_{id_key}')}"
 
 
 def usage_minutes_to_hours(usage_minutes: int) -> float:

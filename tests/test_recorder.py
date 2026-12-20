@@ -229,3 +229,31 @@ async def test_async_import_historical_statistics_revises_existing_nights(
         {"startDate": "2026-03-05", "totalUsage": 60, "ahi": 1.1},
         {"startDate": "2026-03-07", "totalUsage": 30, "ahi": 0.9},
     ]
+
+
+@pytest.mark.asyncio
+async def test_mask_statistics_have_descriptive_ids_and_recover(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Save mask leak and on/off count under clear IDs and recover them as myAir fields.
+
+    Args:
+        recorder_mock (Recorder): In-memory Recorder used for reads and writes.
+        hass (HomeAssistant): Home Assistant instance supplied to the importer.
+    """
+    night = {
+        "startDate": dt_util.now().date().isoformat(),
+        "leakPercentile": 5.5,
+        "maskPairCount": 2,
+    }
+    recorder.async_import_sleep_record_statistics(hass, "SN123", [MyAirSleepRecord.from_api(night)])
+    await async_wait_recording_done(hass)
+
+    assert {
+        statistic["statistic_id"]: statistic["name"]
+        for statistic in await async_list_statistic_ids(hass)
+    } == {
+        "resmed_myair:sn123_mask_leak": "CPAP Mask Leak",
+        "resmed_myair:sn123_mask_on_off_count": "CPAP Mask On/Off Count",
+    }
+    assert await recorder.async_get_sleep_history_from_recorder(hass, "SN123") == [night]
