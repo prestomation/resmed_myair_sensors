@@ -317,7 +317,7 @@ def async_import_historical_statistics(
         metadata,
         # One row per night, so Home Assistant can average nights by week or month.
         [
-            StatisticData(start=_local_midnight(day), mean=value, min=value, max=value)
+            StatisticData(start=_night_timestamp(day), mean=value, min=value, max=value)
             for day, value in values.items()
         ],
     )
@@ -379,16 +379,20 @@ def async_import_timeline_statistics(
         )
 
 
-def _local_midnight(day: date) -> datetime:
+def _night_timestamp(day: date) -> datetime:
     """Return the Recorder timestamp for a myAir Sleep Record date.
+
+    The time is fixed, so importing a night again after the Home Assistant timezone
+    changes replaces its row instead of adding another. 10:00 UTC falls on the same
+    date in every timezone from UTC-10 to UTC+13.
 
     Args:
         day (date): Date assigned by myAir.
 
     Returns:
-        datetime: Start of that date in the Home Assistant timezone.
+        datetime: 10:00 UTC on that date.
     """
-    return datetime.combine(day, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    return datetime.combine(day, time(10), tzinfo=dt_util.UTC)
 
 
 async def async_get_sleep_history_from_recorder(

@@ -777,6 +777,42 @@ async def test_force_poll_finishing_after_reload_does_not_import(
 
 
 # Recorder must create its database before the Home Assistant fixture starts.
+@pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair")
+@pytest.mark.parametrize("time_zone", ["Pacific/Honolulu", "Pacific/Auckland"])
+async def test_night_is_replaced_after_time_zone_change(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    records: list[dict[str, Any]],
+    time_zone: str,
+) -> None:
+    """Keep one row per night, on its myAir date, when the Home Assistant time zone changes.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance running the entry.
+        freezer (FrozenDateTimeFactory): Clock keeping the nights in the recovery window.
+        records (list[dict[str, Any]]): Sleep Records returned at each refresh.
+        time_zone (str): Time zone Home Assistant changes to.
+    """
+    freezer.move_to("2026-03-05T12:00:00Z")
+    await hass.config.async_set_time_zone("America/New_York")
+    await _setup(hass, _entry(hass))
+    await _imported_statistics(hass)
+
+    await hass.config.async_set_time_zone(time_zone)
+    records[2]["ahi"] = 5.2
+    await _force_poll(hass)
+    await async_wait_recording_done(hass)
+
+    history = await async_get_sleep_history_from_recorder(hass, _SERIAL)
+    assert history is not None
+    assert [(record["startDate"], record["ahi"]) for record in history] == [
+        ("2026-03-01", 1.0),
+        ("2026-03-02", 0.0),
+        ("2026-03-03", 5.2),
+    ]
+
+
+# Recorder must create its database before the Home Assistant fixture starts.
 @pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations", "myair", "timeline_query")
 async def test_unchanged_payload_imports_night_that_becomes_eligible_after_midnight(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
