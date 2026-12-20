@@ -6,7 +6,7 @@ This maintainer reference records a live integration smoke test, two Firefox cap
 
 | Observed in | URL |
 | --- | --- |
-| Integration configuration for North America and Australia | `https://graphql.myair-prd.dht.live/graphql` |
+| Integration configuration for North America, Australia, and Asia | `https://graphql.myair-prd.dht.live/graphql` |
 | Integration configuration for Europe | `https://graphql.hyperdrive.resmed.eu/graphql` |
 | Signed-in Firefox web client and observed iOS connection | `https://graphql.prd.hyperdrive.myair.resmed.com/graphql` |
 
@@ -16,7 +16,7 @@ The Firefox host returned HTTP 200 for all five captured operations. An authenti
 
 | Route | OAuth redirect URL configured in the integration | OpenID issuer configured in the integration |
 | --- | --- | --- |
-| North America and Australia (`NA`) | `https://myair.resmed.com` | `https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297` |
+| North America, Australia, and Asia (`NA`) | `https://myair.resmed.com` | `https://resmed-ext-1.okta.com/oauth2/aus4ccsxvnidQgLmA297` |
 | Europe (`EU`) | `https://myair.resmed.eu` | `https://id.resmed.eu/oauth2/aus2uznux2sYKTsEg417` |
 
 Public OpenID discovery returned HTTP 200 for both configured issuers and for these additional issuer URLs on the Android app's production identity host. Authentication through the alternate host was outside the test.
@@ -38,7 +38,7 @@ The [region configuration](../custom_components/resmed_myair/client/regions.py) 
 
 ### Additional markets
 
-The integration's [setup form](../custom_components/resmed_myair/config_flow.py) exposes North America and Australia, and Europe with email MFA. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) distinguish availability of the web and mobile clients.
+The integration's [setup form](../custom_components/resmed_myair/config_flow.py) exposes North America, Australia, and Asia, and Europe with email MFA. ResMed's [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) distinguish availability of the web and mobile clients.
 
 | Markets outside the integration's documented coverage | Evidence and current limits |
 | --- | --- |

@@ -224,7 +224,7 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
             schema[vol.Required(CONF_REGION, default=defaults.get(CONF_REGION, REGION_NA))] = (
                 vol.In(
                     {
-                        REGION_NA: "North America and Australia",
+                        REGION_NA: "North America, Australia, and Asia",
                         REGION_EU: "Europe (Email MFA)",
                     }
                 )
