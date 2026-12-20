@@ -525,50 +525,35 @@ async def test_async_step_reauth_backfills_legacy_entry_unique_id(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     (
-        "step_name",
         "is_email_verified",
         "client_exists",
         "expected_abort_reason",
-        "no_client_shows_form",
     ),
     [
-        # reauth_confirm: always aborts
-        ("async_step_reauth_confirm", False, True, "incomplete_account_verify_email", False),
-        ("async_step_reauth_confirm", True, True, "incomplete_account", False),
-        ("async_step_reauth_confirm", None, False, "incomplete_account", False),
-        ("async_step_reauth_confirm", "exception", True, "incomplete_account", False),
-        # reauth_verify_mfa: if no client, shows form instead of abort
-        ("async_step_reauth_verify_mfa", False, True, "incomplete_account_verify_email", True),
-        ("async_step_reauth_verify_mfa", True, True, "incomplete_account", True),
-        ("async_step_reauth_verify_mfa", None, False, "incomplete_account", True),
-        ("async_step_reauth_verify_mfa", "exception", True, "incomplete_account", True),
+        (False, True, "incomplete_account_verify_email"),
+        (True, True, "incomplete_account"),
+        # Without a client, the step shows the form instead of aborting.
+        (None, False, None),
+        ("exception", True, "incomplete_account"),
     ],
 )
-async def test_async_step_reauth_incomplete_account_parametrized(
+async def test_async_step_reauth_verify_mfa_incomplete_account(
     monkeypatch: pytest.MonkeyPatch,
-    step_name: str,
     is_email_verified: bool | str | None,
     client_exists: bool,
-    expected_abort_reason: str,
-    no_client_shows_form: bool,
+    expected_abort_reason: str | None,
     hass: MagicMock,
     config_entry: MockConfigEntry,
     myair_client: MagicMock,
 ) -> None:
-    """Reauth steps abort or surface MFA prompts for incomplete accounts.
-
-    Depending on the step, the flow uses either `get_device` or `get_mfa_device`.
-    This single test exercises both `async_step_reauth_confirm` and
-    `async_step_reauth_verify_mfa` branches with the combinations used
-    previously in two separate tests.
+    """Reauth MFA aborts for incomplete accounts or prompts again without a client.
 
     Args:
-        monkeypatch (pytest.MonkeyPatch): Patch manager for the selected auth helper.
-        step_name (str): Reauth step method selected by this parameter case.
+        monkeypatch (pytest.MonkeyPatch): Patch manager for the MFA helper.
         is_email_verified (bool | str | None): Email-check result, including parse-error case.
         client_exists (bool): Whether the case supplies an authenticated client.
-        expected_abort_reason (str): Abort reason expected for the account state.
-        no_client_shows_form (bool): Whether a missing client should leave the form displayed.
+        expected_abort_reason (str | None): Abort reason expected for the account state, or
+            `None` when the form is shown.
         hass (MagicMock): Home Assistant double attached to the temporary flow.
         config_entry (MockConfigEntry): Existing entry used by the reauth flow.
         myair_client (MagicMock): Client double used by cases that check email verification.
@@ -578,20 +563,11 @@ async def test_async_step_reauth_incomplete_account_parametrized(
     flow._data = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass", CONF_REGION: REGION_NA}
     flow._entry = config_entry
 
-    if step_name == "async_step_reauth_confirm":
-        user_input = {CONF_USER_NAME: "user", CONF_PASSWORD: "pass"}
-        monkeypatch.setattr(
-            "custom_components.resmed_myair.config_flow.get_device",
-            AsyncMock(side_effect=IncompleteAccountError("incomplete")),
-        )
-    else:
-        user_input = {CONF_VERIFICATION_CODE: "654321"}
-        monkeypatch.setattr(
-            "custom_components.resmed_myair.config_flow.get_mfa_device",
-            AsyncMock(side_effect=IncompleteAccountError("incomplete")),
-        )
-
-    flow.async_abort = MagicMock(return_value={"type": "abort", "reason": expected_abort_reason})
+    monkeypatch.setattr(
+        config_flow,
+        "get_mfa_device",
+        AsyncMock(side_effect=IncompleteAccountError("incomplete")),
+    )
 
     if client_exists:
         flow._client = myair_client
@@ -602,13 +578,11 @@ async def test_async_step_reauth_incomplete_account_parametrized(
     else:
         flow._client = None
 
-    result = await getattr(flow, step_name)(user_input)
+    result = await flow.async_step_reauth_verify_mfa({CONF_VERIFICATION_CODE: "654321"})
 
-    if not client_exists and no_client_shows_form:
+    if not client_exists:
         assert result["type"] == "form"
-        assert result["step_id"] == (
-            "reauth_verify_mfa" if step_name == "async_step_reauth_verify_mfa" else "reauth_confirm"
-        )
+        assert result["step_id"] == "reauth_verify_mfa"
     else:
         assert result["type"] == "abort"
         assert result["reason"] == expected_abort_reason

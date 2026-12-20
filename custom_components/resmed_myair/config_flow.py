@@ -52,6 +52,20 @@ EMAIL_VERIFICATION_ERRORS: tuple[type[Exception], ...] = (
 )
 
 
+class IncompleteLoginError(IncompleteAccountError):
+    """Report an incomplete account along with the client that logged in to it."""
+
+    def __init__(self, error: IncompleteAccountError, client: RESTClient) -> None:
+        """Keep the client so the flow can check the account's email verification.
+
+        Args:
+            error (IncompleteAccountError): Incomplete-account error raised during login.
+            client (RESTClient): Client used for the login attempt.
+        """
+        super().__init__(*error.args)
+        self.client: RESTClient = client
+
+
 async def get_device(
     hass: HomeAssistant,
     username: str,
@@ -73,6 +87,9 @@ async def get_device(
     Returns:
         tuple[str, MyAirDevice | None, RESTClient]: Auth status, optional device
             data, and the client carrying auth state.
+
+    Raises:
+        IncompleteLoginError: When myAir reports account setup is incomplete.
     """
     _LOGGER.debug("[get_device] Starting")
     config = MyAirConfig(
@@ -82,10 +99,13 @@ async def get_device(
         config,
         async_create_clientsession(hass, cookie_jar=DummyCookieJar(), raise_for_status=True),
     )
-    status: str = await client.connect(initial=True)
-    if status == AUTHN_SUCCESS:
-        device = await client.get_user_device_data(initial=True)
-        return status, device, client
+    try:
+        status: str = await client.connect(initial=True)
+        if status == AUTHN_SUCCESS:
+            device = await client.get_user_device_data(initial=True)
+            return status, device, client
+    except IncompleteAccountError as err:
+        raise IncompleteLoginError(err, client) from err
     return status, None, client
 
 
@@ -132,14 +152,22 @@ class MyAirConfigFlow(ConfigFlow, domain=DOMAIN):
         Returns:
             tuple[str, MyAirDevice | None]: Auth status and device data when auth
                 completed without MFA.
+
+        Raises:
+            IncompleteLoginError: When myAir reports account setup is incomplete.
         """
-        status, device, self._client = await get_device(
-            self.hass,
-            self._data[CONF_USER_NAME],
-            self._data[CONF_PASSWORD],
-            self._data[CONF_REGION],
-            device_token,
-        )
+        try:
+            status, device, self._client = await get_device(
+                self.hass,
+                self._data[CONF_USER_NAME],
+                self._data[CONF_PASSWORD],
+                self._data[CONF_REGION],
+                device_token,
+            )
+        except IncompleteLoginError as err:
+            # The email check must use this login's client, not one from an earlier attempt.
+            self._client = err.client
+            raise
         return status, device
 
     async def _async_verify_mfa_and_get_device(self) -> tuple[str, MyAirDevice]:
