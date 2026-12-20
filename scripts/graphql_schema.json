@@ -53,7 +53,8 @@
       "returns": "[FgDevice]",
       "source": "live test on December 20, 2026",
       "notes": [
-        "Returned a list holding the updated device with all of its components on an account with one device."
+        "Returned a list holding the updated device with all of its components on an account with one device.",
+        "Edge cases on December 20, 2026: recurrenceDays outside scheduleConfig limits (366, 14) and future replacedDate were accepted; recurrenceDays 0 was ignored; a malformed replacedDate or a mask componentType returned HTTP 200 with data null and \"Variable '<name>' has an invalid value.\"; several components and both fields in one update were applied."
       ]
     },
     "updateMask": {
@@ -243,7 +244,8 @@
       },
       "type_name_source": "placeholder name for the getFeatureMetadata.equipmentManagement.scheduleConfig item type; member names came from __typename in a live response",
       "notes": [
-        "cushionType values seen live: fullFace, nasal, nasalPillows, and oral. The ResupplyScheduleConfigItem had no values on the tested account."
+        "cushionType values seen live: fullFace, nasal, nasalPillows, and oral. The ResupplyScheduleConfigItem had no values on the tested account.",
+        "The server does not enforce minRecurrenceDays or maxRecurrenceDays."
       ]
     }
   },

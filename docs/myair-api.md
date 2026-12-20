@@ -207,6 +207,8 @@ On the tested account, `equipmentManagement.enabled` was `true` and the values i
 
 The `ResupplyScheduleConfigItem` had no values. Other accounts and regions may differ.
 
+The server does not enforce these limits: it accepted 366 days and 14 days for the filter. See [Edge cases](#edge-cases). A client must check the interval against `minRecurrenceDays` and `maxRecurrenceDays` itself.
+
 #### Live test
 
 On December 20, 2026, with the account owner's approval, six mutations were sent to one North American account with one device and one mask. Each component update listed one component and set one field. In the table, D is the test date. Before the test, the cushion and the filter each had a 15-day interval and were 10 days overdue.
@@ -247,10 +249,50 @@ The response to the last cushion call had this shape, with the other components'
 }
 ```
 
+#### Edge cases
+
+A second run on the same day, also approved, sent eight requests to `UpdateFgComponents`, the device mutation. After each one, a `GetEquipment` request checked the components against their values before the run. Any change was reversed, and the final state matched the starting state. The requests went to the GraphQL endpoint directly, so the status and body below are the raw response. D is the test date; before each request the filter had a 15-day interval and was due on D + 11.
+
+| Request | HTTP status | Response | Effect |
+| --- | --- | --- | --- |
+| `recurrenceDays` 366, above `maxRecurrenceDays` 365 | 200 | Updated device | Accepted: `totalDays` 366, `dueDate` D + 362 |
+| `recurrenceDays` 14, below `minRecurrenceDays` 15 | 200 | Updated device | Accepted: `totalDays` 14, `dueDate` D + 10 |
+| `recurrenceDays` 0 | 200 | Updated device | Ignored: no value changed |
+| `replacedDate` D + 5, in the future | 200 | Updated device | Accepted: `dueDate` D + 20, `remainingDays` 20 |
+| `replacedDate` in `MM/DD/YYYY` form | 200 | Error | No change |
+| `replacedDate` D − 4 and `recurrenceDays` 16 in one update | 200 | Updated device | Both applied: `totalDays` 16, `dueDate` D + 12 |
+| `filter` with `recurrenceDays` 16 and `tube` with `recurrenceDays` 91 in one call | 200 | Updated device | Both applied. The tube moved from 90 to 91 days and its `dueDate` one day later |
+| `componentType` `cushion` | 200 | Error | No change |
+
+A rejected input returned HTTP 200 with `data` null and a validation error that names the variable but not the reason:
+
+```json
+{
+  "data": null,
+  "errors": [
+    {
+      "path": null,
+      "locations": [{ "line": 1, "column": 29, "sourceName": null }],
+      "message": "Variable 'replacedDate' has an invalid value."
+    }
+  ]
+}
+```
+
+The `componentType` error had the same form with `Variable 'componentType' has an invalid value.`
+
+For a client:
+
+- Check the interval against the limits from `scheduleConfig`, because the server accepts values outside them.
+- Do not send 0 to clear or reset an interval: the server ignored it without an error.
+- A future `replacedDate` is accepted, so a client that records a replacement as of today should send the current date and not offer later dates.
+- Treat a 200 response with `errors` as a failure.
+
 #### Not yet verified
 
 - Inferred from the app code, not observed: the app sends a replacement and an interval change as separate calls, each setting one field. The two code paths that build component updates each set only `replacedDate` or only `recurrenceDays`.
-- Not tested: an interval outside the limits, a future `replacedDate`, both fields in one update, several components in one call, and the error format of a rejected mutation.
+- The edge cases were sent to the device mutation only. `UpdateMaskComponents` takes the same component input, but its handling of these cases was not tested.
+- Not tested: a negative interval, an interval change on an account with several devices or masks, and whether the response then lists only the updated one.
 - Not checked: whether the app hides equipment management when `equipmentManagement.enabled` is `false`, and whether other regions offer these mutations.
 
 #### Other clients
