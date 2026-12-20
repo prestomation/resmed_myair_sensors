@@ -1127,28 +1127,6 @@ async def test_async_step_reconfigure_legacy_backfill_aborts_on_duplicate_unique
     ("step_name", "helper_name", "user_input", "is_email_verified", "expected_abort_reason"),
     [
         (
-            "async_step_reconfigure",
-            "get_device",
-            {
-                CONF_USER_NAME: "new@example.com",
-                CONF_PASSWORD: "new-password",
-                CONF_REGION: REGION_EU,
-            },
-            False,
-            "incomplete_account_verify_email",
-        ),
-        (
-            "async_step_reconfigure",
-            "get_device",
-            {
-                CONF_USER_NAME: "new@example.com",
-                CONF_PASSWORD: "new-password",
-                CONF_REGION: REGION_EU,
-            },
-            True,
-            "incomplete_account",
-        ),
-        (
             "async_step_reconfigure_verify_mfa",
             "get_mfa_device",
             {CONF_VERIFICATION_CODE: "654321"},
@@ -1439,7 +1417,6 @@ async def test_async_step_device_missing_serial_number_variants(
     [
         (ParsingError("parse error"), "authentication_error"),
         (AuthenticationError("auth error"), "authentication_error"),
-        (IncompleteAccountError("incomplete"), "authentication_error"),
         (HttpProcessingError(), "authentication_error"),
         (ServiceUnavailableError("maintenance"), "authentication_error"),
     ],
@@ -1476,16 +1453,12 @@ async def test_async_step_reauth_confirm_exceptions(
         CONF_USER_NAME: "user",
         CONF_PASSWORD: "pw",
     }
-    flow.async_abort = MagicMock(return_value={"type": "abort", "reason": "incomplete_account"})
 
     result = await flow.async_step_reauth_confirm(user_input)
-    if isinstance(exception, IncompleteAccountError):
-        assert result["type"] == "abort"
-        assert result["reason"] == "incomplete_account"
-    else:
-        assert result["type"] == "form"
-        assert result["step_id"] == "reauth_confirm"
-        assert result["errors"]["base"] == expected_error
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"]["base"] == expected_error
 
 
 @pytest.mark.asyncio
@@ -1496,57 +1469,15 @@ async def test_async_step_reauth_confirm_exceptions(
         "user_input",
         "flow_data",
         "is_email_verified",
-        "client_exists",
         "expected_abort_reason",
     ),
     [
-        pytest.param(
-            "async_step_user",
-            "custom_components.resmed_myair.config_flow.get_device",
-            {CONF_USER_NAME: "user", CONF_PASSWORD: "pw", CONF_REGION: REGION_NA},
-            {CONF_USER_NAME: "user"},
-            False,
-            True,
-            "incomplete_account_verify_email",
-            id="user-email-unverified",
-        ),
-        pytest.param(
-            "async_step_user",
-            "custom_components.resmed_myair.config_flow.get_device",
-            {CONF_USER_NAME: "user", CONF_PASSWORD: "pw", CONF_REGION: REGION_NA},
-            {CONF_USER_NAME: "user"},
-            True,
-            True,
-            "incomplete_account",
-            id="user-email-verified",
-        ),
-        pytest.param(
-            "async_step_user",
-            "custom_components.resmed_myair.config_flow.get_device",
-            {CONF_USER_NAME: "user", CONF_PASSWORD: "pw", CONF_REGION: REGION_NA},
-            {CONF_USER_NAME: "user"},
-            None,
-            False,
-            "incomplete_account",
-            id="user-no-client",
-        ),
-        pytest.param(
-            "async_step_user",
-            "custom_components.resmed_myair.config_flow.get_device",
-            {CONF_USER_NAME: "user", CONF_PASSWORD: "pw", CONF_REGION: REGION_NA},
-            {CONF_USER_NAME: "user"},
-            "exception",
-            True,
-            "incomplete_account",
-            id="user-email-check-parse-error",
-        ),
         pytest.param(
             "async_step_verify_mfa",
             "custom_components.resmed_myair.config_flow.get_mfa_device",
             {CONF_VERIFICATION_CODE: "654321"},
             {},
             False,
-            True,
             "incomplete_account_verify_email",
             id="verify-mfa-email-unverified",
         ),
@@ -1555,7 +1486,6 @@ async def test_async_step_reauth_confirm_exceptions(
             "custom_components.resmed_myair.config_flow.get_mfa_device",
             {CONF_VERIFICATION_CODE: "654321"},
             {},
-            True,
             True,
             "incomplete_account",
             id="verify-mfa-email-verified",
@@ -1566,7 +1496,6 @@ async def test_async_step_reauth_confirm_exceptions(
             {CONF_VERIFICATION_CODE: "654321"},
             {},
             "exception",
-            True,
             "incomplete_account",
             id="verify-mfa-email-check-parse-error",
         ),
@@ -1578,13 +1507,12 @@ async def test_async_step_initial_incomplete_account_abort_variants(
     helper_path: str,
     user_input: dict[str, str],
     flow_data: dict[str, str],
-    is_email_verified: bool | str | None,
-    client_exists: bool,
+    is_email_verified: bool | str,
     expected_abort_reason: str,
     hass: MagicMock,
     myair_client: MagicMock,
 ) -> None:
-    """Verify initial auth and MFA incomplete-account branches converge on abort reasons.
+    """Verify initial MFA incomplete-account branches converge on abort reasons.
 
     Args:
         monkeypatch (pytest.MonkeyPatch): Patch manager for the selected auth helper.
@@ -1592,8 +1520,7 @@ async def test_async_step_initial_incomplete_account_abort_variants(
         helper_path (str): Import path of the helper patched to raise the account error.
         user_input (dict[str, str]): Credentials or MFA code submitted by the case.
         flow_data (dict[str, str]): Transient data preloaded before the step.
-        is_email_verified (bool | str | None): Email-check result, including parse-error case.
-        client_exists (bool): Whether the case supplies an authenticated client.
+        is_email_verified (bool | str): Email-check result, including parse-error case.
         expected_abort_reason (str): Abort reason expected for the account state.
         hass (MagicMock): Home Assistant double attached to the temporary flow.
         myair_client (MagicMock): Client double used by cases that check email verification.
@@ -1602,22 +1529,18 @@ async def test_async_step_initial_incomplete_account_abort_variants(
     flow.hass = hass
     flow._data = flow_data
     monkeypatch.setattr(helper_path, AsyncMock(side_effect=IncompleteAccountError("fail")))
-    flow.async_abort = MagicMock(return_value={"type": "abort", "reason": expected_abort_reason})
 
-    if client_exists:
-        flow._client = myair_client
-        if is_email_verified == "exception":
-            flow._client.is_email_verified = AsyncMock(side_effect=ParsingError("fail"))
-        else:
-            flow._client.is_email_verified = AsyncMock(return_value=is_email_verified)
+    flow._client = myair_client
+    if is_email_verified == "exception":
+        flow._client.is_email_verified = AsyncMock(side_effect=ParsingError("fail"))
     else:
-        flow._client = None
+        flow._client.is_email_verified = AsyncMock(return_value=is_email_verified)
 
     result = await getattr(flow, step_name)(user_input)
 
     assert result["type"] == "abort"
     assert result["reason"] == expected_abort_reason
-    if client_exists and is_email_verified != "exception":
+    if is_email_verified != "exception":
         flow._client.is_email_verified.assert_awaited_once()
 
 
@@ -1646,17 +1569,19 @@ async def test_async_step_user_incomplete_account_email_check_transport_error(
     flow = MyAirConfigFlow()
     flow.hass = hass
     flow._data = {CONF_USER_NAME: "user"}
-    flow._client = myair_client
     user_input = {CONF_USER_NAME: "user", CONF_PASSWORD: "pw", CONF_REGION: REGION_NA}
     monkeypatch.setattr(
         "custom_components.resmed_myair.config_flow.get_device",
-        AsyncMock(side_effect=IncompleteAccountError("fail")),
+        AsyncMock(
+            side_effect=config_flow.IncompleteLoginError(
+                IncompleteAccountError("fail"), myair_client
+            )
+        ),
     )
-    flow._client.is_email_verified = AsyncMock(side_effect=email_error)
-    flow.async_abort = MagicMock(return_value={"type": "abort", "reason": "incomplete_account"})
+    myair_client.is_email_verified = AsyncMock(side_effect=email_error)
 
     result = await flow.async_step_user(user_input)
 
     assert result["type"] == "abort"
     assert result["reason"] == "incomplete_account"
-    flow._client.is_email_verified.assert_awaited_once()
+    myair_client.is_email_verified.assert_awaited_once()
