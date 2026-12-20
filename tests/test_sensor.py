@@ -1,5 +1,6 @@
 """Sensor-entity tests that protect availability and value translation."""
 
+from datetime import date
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,12 +10,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import (
-    ATTR_UNIT_OF_MEASUREMENT,
-    STATE_UNAVAILABLE,
-    STATE_UNKNOWN,
-    UnitOfVolumeFlowRate,
-)
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNKNOWN, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 import pytest
@@ -143,7 +139,7 @@ async def test_nightly_indexes_are_opt_in_and_follow_the_latest_sleep_record(
         ),
         (
             [MyAirSleepRecord.from_api({**current_record, "hypopneaIndex": 0.75}), older_record],
-            (STATE_UNAVAILABLE, "0.75", "1.8"),
+            (STATE_UNKNOWN, "0.75", "1.8"),
         ),
         (
             [
@@ -153,7 +149,7 @@ async def test_nightly_indexes_are_opt_in_and_follow_the_latest_sleep_record(
             ],
             ("0.125", STATE_UNKNOWN, "1.8"),
         ),
-        ([], (STATE_UNAVAILABLE,) * 3),
+        ([], (STATE_UNKNOWN,) * 3),
     ):
         record_requests.return_value = records
         await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
@@ -196,19 +192,18 @@ def test_coordinator_data_uses_empty_payload_for_untyped_data(raw_data: object) 
 
 
 @pytest.mark.parametrize(
-    ("data", "expected_native", "expected_available"),
+    ("data", "expected_native"),
     [
-        ({"sleep_records": []}, None, False),  # Empty sleep_records
-        ({"sleep_records": [{}]}, None, False),  # KeyError
-        ({"sleep_records": [{"totalUsage": 10}]}, 0.17, True),  # Success
-        ({"sleep_records": [{"totalUsage": 0}]}, 0.0, True),  # Zero usage stays available
-        ({"sleep_records": [{"totalUsage": -10}]}, 0.0, True),  # Negative usage, clamped
+        ({"sleep_records": []}, None),  # Empty sleep_records
+        ({"sleep_records": [{}]}, None),  # KeyError
+        ({"sleep_records": [{"totalUsage": 10}]}, 0.17),  # Success
+        ({"sleep_records": [{"totalUsage": 0}]}, 0.0),  # Zero usage is a value
+        ({"sleep_records": [{"totalUsage": -10}]}, 0.0),  # Negative usage, clamped
     ],
 )
 def test_usage_all_branches(
     data: dict[str, object],
     expected_native: object,
-    expected_available: bool,
     monkeypatch: pytest.MonkeyPatch,
     coordinator_factory: CoordinatorFactory,
 ) -> None:
@@ -216,8 +211,7 @@ def test_usage_all_branches(
 
     Args:
         data (dict[str, object]): Coordinator payload for the parameterized case.
-        expected_native (object): Native value expected when the sensor is available.
-        expected_available (bool): Whether the sensor should report available data.
+        expected_native (object): Hours expected, or ``None`` when usage is missing.
         monkeypatch (pytest.MonkeyPatch): Pytest patch fixture for state writes.
         coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
     """
@@ -225,38 +219,32 @@ def test_usage_all_branches(
     sensor = MyAirUsageSensor(coordinator)
     monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
     sensor._handle_coordinator_update()
-    assert sensor.available == expected_available
-    # Only check native_value if available
-    if expected_available:
-        assert sensor.native_value == expected_native
+    assert sensor.available
+    assert sensor.native_value == expected_native
 
 
 @pytest.mark.parametrize(
-    ("data", "expected_native", "expected_available"),
+    ("data", "expected_native"),
     [
-        ({}, None, False),  # No sleep_records
-        ({"sleep_records": []}, None, False),  # Empty sleep_records
+        ({}, None),  # No sleep_records
+        ({"sleep_records": []}, None),  # Empty sleep_records
         (
             {"sleep_records": [{"totalUsage": 0, "startDate": "2024-07-15"}]},
             None,
-            False,
         ),  # All zero usage
         (
             {"sleep_records": [{"totalUsage": 10, "startDate": "2024-07-16"}]},
-            "2024-07-16",
-            True,
+            date(2024, 7, 16),
         ),  # Success
         (
             {"sleep_records": [{"startDate": "2024-07-16"}]},
             None,
-            False,
         ),  # KeyError
     ],
 )
 def test_most_recent_sleep_date_all_branches(
     data: dict[str, object],
     expected_native: object,
-    expected_available: bool,
     monkeypatch: pytest.MonkeyPatch,
     coordinator_factory: CoordinatorFactory,
 ) -> None:
@@ -264,8 +252,7 @@ def test_most_recent_sleep_date_all_branches(
 
     Args:
         data (dict[str, object]): Coordinator payload for the parameterized case.
-        expected_native (object): Date string expected when a usable record exists.
-        expected_available (bool): Whether the sensor should report available data.
+        expected_native (object): Date expected, or ``None`` without a usable record.
         monkeypatch (pytest.MonkeyPatch): Pytest patch fixture for state writes.
         coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
     """
@@ -273,22 +260,21 @@ def test_most_recent_sleep_date_all_branches(
     sensor = MyAirMostRecentSleepDate(coordinator)
     monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
     sensor._handle_coordinator_update()
-    assert sensor.available == expected_available
-    if expected_available:
-        # sensor.native_value is a date object
-        assert str(sensor.native_value) == expected_native
+    assert sensor.available
+    assert sensor.native_value == expected_native
 
 
 @pytest.mark.parametrize(
-    ("sleep_records", "sensor_key", "device_class", "expected_value", "expected_available"),
+    ("sleep_records", "sensor_key", "device_class", "expected_value"),
     [
-        (None, "foo", None, None, False),
-        ([], "foo", None, None, False),
-        ([{}], "foo", None, None, False),
+        (None, "foo", None, None),
+        ([], "foo", None, None),
+        ([{}], "foo", None, None),
+        ([{"foo": None}], "foo", None, None),
         # For date parsing, we use a string and monkeypatch dt_util.parse_date in the test body
-        ([{"foo": "2024-07-18"}], "foo", SensorDeviceClass.DATE, "2024-07-18", True),
-        ([{"foo": "some string"}], "foo", None, "some string", True),
-        ([{"leakPercentile": 12.5}], "leakPercentile", None, 12.5, True),
+        ([{"foo": "2024-07-18"}], "foo", SensorDeviceClass.DATE, "2024-07-18"),
+        ([{"foo": "some string"}], "foo", None, "some string"),
+        ([{"leakPercentile": 12.5}], "leakPercentile", None, 12.5),
     ],
 )
 def test_sleep_record_sensor_handle_coordinator_update(
@@ -296,7 +282,6 @@ def test_sleep_record_sensor_handle_coordinator_update(
     sensor_key: str,
     device_class: SensorDeviceClass | None,
     expected_value: object,
-    expected_available: bool,
     monkeypatch: pytest.MonkeyPatch,
     coordinator_factory: CoordinatorFactory,
 ) -> None:
@@ -307,7 +292,6 @@ def test_sleep_record_sensor_handle_coordinator_update(
         sensor_key (str): Raw record key selected by the sensor description.
         device_class (SensorDeviceClass | None): Optional class controlling date parsing.
         expected_value (object): Native value expected after parsing the raw record.
-        expected_available (bool): Whether the sensor should report available data.
         monkeypatch (pytest.MonkeyPatch): Pytest patch fixture for date parsing and state writes.
         coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
     """
@@ -333,39 +317,8 @@ def test_sleep_record_sensor_handle_coordinator_update(
     sensor = MyAirSleepRecordSensor("Test", desc, coordinator)
     monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
     sensor._handle_coordinator_update()
-    assert sensor.available == expected_available
+    assert sensor.available
     assert sensor.native_value == expected_value
-
-
-@pytest.mark.parametrize(
-    ("sensor_class", "coordinator_payload"),
-    [
-        (MyAirSleepRecordSensor, {"sleep_records": [{"foo": None}]}),
-        (MyAirDeviceSensor, {"device": {"foo": None}}),
-    ],
-)
-def test_sensor_is_available_when_raw_key_value_is_none(
-    sensor_class: type[MyAirSleepRecordSensor | MyAirDeviceSensor],
-    coordinator_payload: dict[str, object],
-    monkeypatch: pytest.MonkeyPatch,
-    coordinator_factory: CoordinatorFactory,
-) -> None:
-    """Raw device and sleep-record keys with null values still count as available data.
-
-    Args:
-        sensor_class (type[MyAirSleepRecordSensor | MyAirDeviceSensor]): Sensor class under test.
-        coordinator_payload (dict[str, object]): Payload containing a null raw value.
-        monkeypatch (pytest.MonkeyPatch): Pytest patch fixture for state writes.
-        coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
-    """
-    coordinator = coordinator_factory(data=coordinator_payload)
-    sensor = sensor_class("Test", SensorEntityDescription(key="foo"), coordinator)
-    monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
-
-    sensor._handle_coordinator_update()
-
-    assert sensor.available is True
-    assert sensor.native_value is None
 
 
 @pytest.mark.parametrize(
@@ -374,23 +327,23 @@ def test_sensor_is_available_when_raw_key_value_is_none(
         "sensor_key",
         "device_class",
         "expected_native",
-        "expected_available",
         "patch_parse_datetime",
     ),
     [
         # No device in coordinator data
-        (None, "foo", None, None, False, False),
+        (None, "foo", None, None, False),
         # Device present but key missing
-        ({}, "foo", None, None, False, False),
+        ({}, "foo", None, None, False),
+        # Device present, key null
+        ({"foo": None}, "foo", None, None, False),
         # Device present, key present, not a timestamp
-        ({"foo": "bar"}, "foo", None, "bar", True, False),
+        ({"foo": "bar"}, "foo", None, "bar", False),
         # Device present, key present, is a timestamp string, device_class is TIMESTAMP
         (
             {"foo": "2024-07-18T12:34:56+00:00"},
             "foo",
             SensorDeviceClass.TIMESTAMP,
             "parsed_dt",
-            True,
             True,
         ),
         # Device present, key present, is a timestamp string, device_class is not TIMESTAMP
@@ -399,7 +352,6 @@ def test_sensor_is_available_when_raw_key_value_is_none(
             "foo",
             None,
             "2024-07-18T12:34:56+00:00",
-            True,
             False,
         ),
     ],
@@ -409,7 +361,6 @@ def test_myair_device_sensor_parametrized(
     sensor_key: str,
     device_class: SensorDeviceClass | None,
     expected_native: object,
-    expected_available: bool,
     patch_parse_datetime: bool,
     monkeypatch: pytest.MonkeyPatch,
     coordinator_factory: CoordinatorFactory,
@@ -421,7 +372,6 @@ def test_myair_device_sensor_parametrized(
         sensor_key (str): Raw device key selected by the sensor description.
         device_class (SensorDeviceClass | None): Optional class controlling timestamp parsing.
         expected_native (object): Native value expected after parsing the device payload.
-        expected_available (bool): Whether the sensor should report available data.
         patch_parse_datetime (bool): Whether to replace the datetime parser with a sentinel.
         monkeypatch (pytest.MonkeyPatch): Pytest patch fixture for parsing and state writes.
         coordinator_factory (CoordinatorFactory): Factory creating the test coordinator.
@@ -441,7 +391,7 @@ def test_myair_device_sensor_parametrized(
     sensor = MyAirDeviceSensor("Test", desc, coordinator)
     monkeypatch.setattr(sensor, "async_write_ha_state", MagicMock(return_value=None))
     sensor._handle_coordinator_update()
-    assert sensor.available == expected_available
+    assert sensor.available
     assert sensor.native_value == expected_native
 
 
@@ -450,7 +400,7 @@ def test_myair_device_sensor_handle_coordinator_update_keyerror(
     coordinator_factory: CoordinatorFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Missing device keys leave the sensor unavailable and log the failure.
+    """Missing device keys leave the value unknown and log the failure.
 
     Args:
         caplog (pytest.LogCaptureFixture): Captured log fixture used to verify the error message.
@@ -473,5 +423,5 @@ def test_myair_device_sensor_handle_coordinator_update_keyerror(
         sensor._handle_coordinator_update()
 
     # Verify
-    assert not sensor.available
+    assert sensor.native_value is None
     assert "Unable to parse Device" in caplog.text
