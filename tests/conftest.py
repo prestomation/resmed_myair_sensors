@@ -423,6 +423,7 @@ def coordinator_factory() -> CoordinatorFactory:
                     d (MyAirCoordinatorData): Typed coordinator payload used by sensor tests.
                 """
                 self.data = d
+                self.last_update_success = True
                 self.config_entry = MockConfigEntry(domain=DOMAIN, entry_id="mock_entry_id")
 
             def async_add_listener(self, *args: object, **kwargs: object) -> Callable[[], None]:

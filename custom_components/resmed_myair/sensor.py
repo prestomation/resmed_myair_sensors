@@ -185,12 +185,13 @@ class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntit
 
     @property
     def available(self) -> bool:
-        """Return whether the latest coordinator payload contained this sensor's data.
+        """Return whether the latest refresh succeeded and supplied this sensor's data.
 
         Returns:
-            bool: ``True`` when the latest refresh supplied a usable value.
+            bool: ``False`` after any failed refresh, or when a successful one had no
+                usable data for this sensor.
         """
-        return self._available
+        return super().available and self._available
 
     async def async_added_to_hass(self) -> None:
         """Publish an initial state from already-fetched coordinator data."""
@@ -285,7 +286,7 @@ class MyAirTimeInApnea(MyAirBaseSensor):
         Args:
             data (MyAirCoordinatorData): Snapshot for the Configured CPAP Device.
         """
-        self._available = self.coordinator.last_update_success
+        self._available = True
         timeline = data.nightly_timeline
         self._attr_native_value = timeline.total_seconds_in_apnea if timeline else None
 
@@ -323,7 +324,7 @@ class MyAirNightlyTimeline(MyAirBaseSensor):
         current_date = latest.start_date if latest else None
         timeline = data.nightly_timeline
         attributes = timeline.as_dict() if timeline is not None else None
-        self._available = self.coordinator.last_update_success and current_date is not None
+        self._available = current_date is not None
         self._attr_native_value = current_date
         self._attr_extra_state_attributes = attributes or {}
 

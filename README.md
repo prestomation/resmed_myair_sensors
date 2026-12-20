@@ -63,6 +63,22 @@ You can also graph each night's usage, AHI, mask on/off count, mask leak, and my
 
 The four score component sensors are disabled by default. You can enable them individually from the CPAP device page in Home Assistant. Like the total score, they report values for the Current Data Date.
 
+### When a refresh fails
+
+If a refresh from myAir fails, for example during myAir maintenance, a network problem, or a sign-in failure, every sensor becomes unavailable. The sensors return after the next successful refresh. After a sign-in failure, refreshes stop until you sign in again from the prompt Home Assistant shows. The nightly statistics described in [Nightly graphs](#nightly-graphs) are not removed.
+
+An automation that triggers on any change of a sensor also runs when the sensor becomes unavailable and when it returns. To ignore those changes, exclude the `unavailable` state in the trigger:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: sensor.cpap_total_myair_score
+    not_from: unavailable
+    not_to: unavailable
+```
+
+This trigger also skips a new value that arrives with the refresh that brings the sensor back.
+
 ## Services
 
 While a ResMed myAir config entry is loaded, `resmed_myair.force_poll_{username}` requests an immediate update from myAir. The action takes no parameters. When an entry successfully unloads, Home Assistant removes the action if the entry still owns its registration. If the myAir Account username changes, reload registers the action under the name derived from the new username.
