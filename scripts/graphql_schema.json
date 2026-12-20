@@ -64,7 +64,8 @@
       "returns": "[Mask]",
       "source": "live test on December 20, 2026",
       "notes": [
-        "Returned a list holding the updated mask with all of its components on an account with one mask."
+        "Returned a list holding the updated mask with all of its components on an account with one mask.",
+        "Edge cases on December 20, 2026 behaved as for updateFlowGenerator: recurrenceDays 366 and 14 and a future replacedDate were accepted, recurrenceDays 0 was ignored, a malformed replacedDate or a device componentType returned HTTP 200 with data null and a variable validation error, and several components and both fields in one update were applied."
       ]
     }
   },

@@ -251,18 +251,20 @@ The response to the last cushion call had this shape, with the other components'
 
 #### Edge cases
 
-A second run on the same day, also approved, sent eight requests to `UpdateFgComponents`, the device mutation. After each one, a `GetEquipment` request checked the components against their values before the run. Any change was reversed, and the final state matched the starting state. The requests went to the GraphQL endpoint directly, so the status and body below are the raw response. D is the test date; before each request the filter had a 15-day interval and was due on D + 11.
+Two more runs on the same day, also approved, sent the same eight requests to each mutation: `UpdateFgComponents` for the filter and `UpdateMaskComponents` for the cushion. After each request, a `GetEquipment` request checked the components against their values before the run. Any change was reversed, and each run ended in its starting state. The requests went to the GraphQL endpoint directly, so the status and body below are the raw response. D is the test date; before each request the filter and the cushion each had a 15-day interval and were due on D + 11.
+
+Both mutations gave the same result for every request:
 
 | Request | HTTP status | Response | Effect |
 | --- | --- | --- | --- |
-| `recurrenceDays` 366, above `maxRecurrenceDays` 365 | 200 | Updated device | Accepted: `totalDays` 366, `dueDate` D + 362 |
-| `recurrenceDays` 14, below `minRecurrenceDays` 15 | 200 | Updated device | Accepted: `totalDays` 14, `dueDate` D + 10 |
-| `recurrenceDays` 0 | 200 | Updated device | Ignored: no value changed |
-| `replacedDate` D + 5, in the future | 200 | Updated device | Accepted: `dueDate` D + 20, `remainingDays` 20 |
+| `recurrenceDays` 366, above `maxRecurrenceDays` 365 | 200 | Updated device or mask | Accepted: `totalDays` 366, `dueDate` D + 362 |
+| `recurrenceDays` 14, below the lowest minimum of 15 | 200 | Updated device or mask | Accepted: `totalDays` 14, `dueDate` D + 10 |
+| `recurrenceDays` 0 | 200 | Updated device or mask | Ignored: no value changed |
+| `replacedDate` D + 5, in the future | 200 | Updated device or mask | Accepted: `dueDate` D + 20, `remainingDays` 20 |
 | `replacedDate` in `MM/DD/YYYY` form | 200 | Error | No change |
-| `replacedDate` D − 4 and `recurrenceDays` 16 in one update | 200 | Updated device | Both applied: `totalDays` 16, `dueDate` D + 12 |
-| `filter` with `recurrenceDays` 16 and `tube` with `recurrenceDays` 91 in one call | 200 | Updated device | Both applied. The tube moved from 90 to 91 days and its `dueDate` one day later |
-| `componentType` `cushion` | 200 | Error | No change |
+| `replacedDate` D − 4 and `recurrenceDays` 16 in one update | 200 | Updated device or mask | Both applied: `totalDays` 16, `dueDate` D + 12 |
+| Two components in one call: `filter` 16 days and `tube` 91 days, or `cushion` 16 days and `frame` 91 days | 200 | Updated device or mask | Both applied. The tube or frame moved from 90 to 91 days and its `dueDate` one day later |
+| A component type of the other kind: `cushion` for the device, `filter` for the mask | 200 | Error | No change |
 
 A rejected input returned HTTP 200 with `data` null and a validation error that names the variable but not the reason:
 
@@ -279,7 +281,7 @@ A rejected input returned HTTP 200 with `data` null and a validation error that 
 }
 ```
 
-The `componentType` error had the same form with `Variable 'componentType' has an invalid value.`
+The `componentType` error had the same form with `Variable 'componentType' has an invalid value.` The mask mutation's errors differed only in `column`, 31 instead of 29.
 
 For a client:
 
@@ -291,7 +293,6 @@ For a client:
 #### Not yet verified
 
 - Inferred from the app code, not observed: the app sends a replacement and an interval change as separate calls, each setting one field. The two code paths that build component updates each set only `replacedDate` or only `recurrenceDays`.
-- The edge cases were sent to the device mutation only. `UpdateMaskComponents` takes the same component input, but its handling of these cases was not tested.
 - Not tested: a negative interval, an interval change on an account with several devices or masks, and whether the response then lists only the updated one.
 - Not checked: whether the app hides equipment management when `equipmentManagement.enabled` is `false`, and whether other regions offer these mutations.
 
