@@ -161,7 +161,7 @@ def test_verify_archive_rejects_empty_and_oversized_file_lists(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("limit", "value", "payload_size", "compression", "error"),
     [
-        ("MAX_FILE_BYTES", 8, 9, zipfile.ZIP_STORED, "size limit"),
+        ("MAX_FILE_BYTES", 32, 40, zipfile.ZIP_STORED, "size limit: 'payload.bin'"),
         ("MAX_EXPANDED_BYTES", 64, 72, zipfile.ZIP_STORED, "expanded size"),
         ("MAX_COMPRESSION_RATIO", 2, 1_024, zipfile.ZIP_DEFLATED, "compression ratio"),
     ],
