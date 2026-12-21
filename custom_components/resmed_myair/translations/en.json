@@ -73,7 +73,7 @@
             "message": "myAir no longer lists this component."
         },
         "equipment_update_failed": {
-            "message": "The equipment update failed or myAir did not confirm it. The equipment sensors show what myAir now reports."
+            "message": "The equipment update failed or myAir did not confirm it. The equipment sensors are refreshed from myAir, because myAir may have applied it."
         },
         "timeline_device_unverified": {
             "message": "The Nightly Timeline is unavailable because the latest myAir data could not be matched to this entry's CPAP device."
