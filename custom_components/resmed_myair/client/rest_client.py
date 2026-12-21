@@ -463,7 +463,11 @@ class RESTClient(MyAirClient):
             }
         result = await self._graphql.query(operation, document, variables={"input": update_input})
         data = _required_mapping(result.get("data"), "Invalid equipment update response")
-        if not data.get(field):
+        confirmed = data.get(field)
+        # A null entry or an empty list is not a confirmation.
+        if not isinstance(confirmed, list) or not any(
+            isinstance(row, Mapping) for row in confirmed
+        ):
             raise ParsingError("myAir did not confirm the equipment update")
 
     async def get_user_device_data(self, initial: bool = False) -> MyAirDevice:

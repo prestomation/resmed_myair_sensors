@@ -170,7 +170,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
         if isinstance(raw_days, float) and raw_days.is_integer():
             raw_days = int(raw_days)
         if isinstance(raw_days, str) and raw_days.strip().isdigit():
-            raw_days = int(raw_days)
+            try:
+                raw_days = int(raw_days)
+            except ValueError:
+                # isdigit() also accepts characters such as "²" that int() rejects.
+                raw_days = None
         if type(raw_days) is not int or raw_days < 1:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="equipment_invalid_days"

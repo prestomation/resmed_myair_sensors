@@ -450,6 +450,7 @@ async def test_replacement_action_records_today_or_an_earlier_date(
         ("set_replacement_interval", _CUSHION, {"days": 29}, "equipment_interval_out_of_range"),
         ("set_replacement_interval", _FILTER, {"days": 0}, "equipment_invalid_days"),
         ("set_replacement_interval", _FILTER, {"days": 20.5}, "equipment_invalid_days"),
+        ("set_replacement_interval", _FILTER, {"days": "²"}, "equipment_invalid_days"),
         ("set_replacement_interval", _FILTER, {}, "equipment_invalid_days"),
     ],
 )
@@ -521,8 +522,9 @@ async def test_interval_action_sets_the_days_between_replacements(
         HttpProcessingError(code=200, message="Variable 'replacedDate' has an invalid value."),
         {"data": None},
         {"data": {"updateFlowGenerator": []}},
+        {"data": {"updateFlowGenerator": [None]}},
     ],
-    ids=["error", "no-data", "unconfirmed"],
+    ids=["error", "no-data", "unconfirmed", "null-row"],
 )
 async def test_rejected_update_raises_and_keeps_the_schedule(
     hass: HomeAssistant,
@@ -712,10 +714,10 @@ async def test_registered_button_stays_after_a_failed_lookup_at_setup(
     assert state.state != STATE_UNAVAILABLE
 
 
-async def test_update_looks_up_equipment_again_after_myair_rejects_the_session(
+async def test_equipment_lookup_is_retried_after_myair_rejects_the_session(
     hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Sign in again when myAir refuses the session while an action looks up the equipment.
+    """Retry the equipment lookup after myAir rejects the session, with no cached equipment.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -734,6 +736,60 @@ async def test_update_looks_up_equipment_again_after_myair_rejects_the_session(
     assert any(call.kwargs.get("force") for call in connect.await_args_list)
     assert len(myair.updates) == 1
     assert myair.device["filter"].total == 20
+
+
+async def test_update_is_not_sent_when_the_entry_unloads_during_the_equipment_lookup(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Refuse an update whose equipment lookup finishes after the entry started to unload.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    # With every equipment entity disabled, the action has to look up the equipment.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.data.equipment == ()
+    looking_up, finish_lookup = Event(), Event()
+
+    async def pause_lookup(
+        operation_name: str,
+        query: str,
+        initial: bool = False,
+        *,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Hold the equipment lookup until the entry has been unloaded.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            query (str): GraphQL document.
+            initial (bool): Whether the request is part of setup.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+        """
+        if operation_name == "GetEquipment":
+            looking_up.set()
+            await finish_lookup.wait()
+        return await myair.query(operation_name, query, initial, variables=variables)
+
+    with patch.object(MyAirGraphQLClient, "query", side_effect=pause_lookup):
+        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+        await looking_up.wait()
+        try:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+        finally:
+            finish_lookup.set()
+        with pytest.raises(ServiceValidationError) as err:
+            await action
+
+    assert err.value.translation_key == "equipment_entry_unloaded"
+    assert myair.updates == []
 
 
 async def test_update_is_not_sent_once_the_entry_starts_unloading(

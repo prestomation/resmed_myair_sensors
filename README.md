@@ -93,7 +93,7 @@ If two usernames produce the same action name, the action refreshes the entry th
 
 `resmed_myair.set_replacement_interval` takes `entity_id`, a component's equipment replacement sensor or button, and `days`, a whole number. It sets how many days myAir counts between replacements of the component. The number must be within the range myAir offers for the component. On the tested account, the minimum is 15 to 180 days depending on the component, and the maximum is 365.
 
-Both equipment actions update the component's sensor straight afterwards. They also work while its sensor and button are disabled. They refuse an entity left over from a CPAP device that the entry no longer tracks.
+Both equipment actions update the component's sensor straight afterwards when the sensor is enabled. They also work while its sensor and button are disabled. They refuse an entity left over from a CPAP device that the entry no longer tracks.
 
 Each event contains a myAir `type` and a timezone-aware `timestamp`. It can also contain `end_timestamp` and `duration_seconds` when myAir supplies them. Times retain their source offsets across midnight. A night that myAir returns with no events has an empty list. If myAir has no timeline for the date, the action reports it as unavailable. Historical availability depends on myAir.
 

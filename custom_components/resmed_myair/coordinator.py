@@ -527,6 +527,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             recurrence_days (int | None): New number of days between replacements.
         """
         component = await self._async_equipment_component(serial, key)
+        # The lookup may have waited on myAir, so the entry can have unloaded since
+        # the caller last checked.
+        self._require_loaded_entry("equipment_entry_unloaded")
         _check_interval(component, recurrence_days)
         await self.myair_client.update_equipment(
             serial,
