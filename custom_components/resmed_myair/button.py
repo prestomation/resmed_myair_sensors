@@ -1,7 +1,5 @@
 """Home Assistant buttons that record equipment replacements in myAir."""
 
-import logging
-
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -13,8 +11,6 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
 from .models import MyAirCoordinatorData, MyAirEquipmentComponent
-
-_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
