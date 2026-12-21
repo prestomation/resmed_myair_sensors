@@ -397,10 +397,10 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         """Return equipment data, requesting it only when an entity needs it.
 
         While any equipment sensor or button is enabled, the data is requested again
-        after a few hours, on a new day, at the refresh after a failed request, or by a
-        force poll. While none is registered, it is requested once a day so that the
-        entities can be created, and once more at the next refresh if that request
-        fails.
+        after a few hours, on a new day, at the refresh after a failed request, after an
+        update is sent, or by a force poll. While none is registered, it is requested
+        once a day so that the entities can be created, and once more at the next
+        refresh if that request fails.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
@@ -446,10 +446,13 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             # next refresh requests the equipment again.
             self._equipment = ()
             self._equipment_fetched_at = None
-            if not registered and self._equipment_discovery_failed == today:
-                # Discovery is retried once, so an account whose requests always fail
-                # is not asked at every refresh.
-                self._equipment_discovery_date = today
+            if not registered:
+                # A failure clears an earlier successful discovery today, so the next
+                # refresh retries it. Discovery is retried once, so an account whose
+                # requests always fail is not asked at every refresh.
+                self._equipment_discovery_date = (
+                    today if self._equipment_discovery_failed == today else None
+                )
             self._equipment_discovery_failed = today
         else:
             self._equipment_fetched_at = now
@@ -532,6 +535,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         # the caller last checked.
         self._require_loaded_entry("equipment_entry_unloaded")
         _check_interval(component, recurrence_days)
+        # myAir may apply the update even if this call is cancelled before its reply, and
+        # then no force poll follows. The next refresh of any kind requests equipment again.
+        self._equipment_forced = True
         await self.myair_client.update_equipment(
             serial,
             component,

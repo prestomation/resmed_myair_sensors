@@ -1,12 +1,13 @@
 """Test recording equipment replacements and intervals through Home Assistant."""
 
-from asyncio import Event
+from asyncio import CancelledError, Event
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 from unittest.mock import patch
 
+from aiohttp import ClientError
 from aiohttp.http_exceptions import HttpProcessingError
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
@@ -833,6 +834,113 @@ async def test_update_is_not_sent_once_the_entry_starts_unloading(
     assert myair.updates == []
 
 
+async def test_update_is_not_resent_with_a_forced_sign_in_once_the_entry_unloads(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Refuse a stale-session reply that arrives after the entry started to unload.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    updating, finish_update = Event(), Event()
+    myair.failures.append(StaleSessionError("unauthorized"))
+
+    async def pause_update(
+        operation_name: str,
+        query: str,
+        initial: bool = False,
+        *,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Hold myAir's reply to the update until the entry has been unloaded.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            query (str): GraphQL document.
+            initial (bool): Whether the request is part of setup.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+        """
+        if operation_name == "UpdateFgComponents":
+            updating.set()
+            await finish_update.wait()
+        return await myair.query(operation_name, query, initial, variables=variables)
+
+    with (
+        patch.object(MyAirGraphQLClient, "query", side_effect=pause_update),
+        patch.object(RESTClient, "connect", return_value="SUCCESS") as connect,
+    ):
+        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+        await updating.wait()
+        try:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+        finally:
+            finish_update.set()
+        with pytest.raises(ServiceValidationError) as err:
+            await action
+
+    assert err.value.translation_key == "equipment_entry_unloaded"
+    assert len(myair.updates) == 1
+    assert not any(call.kwargs.get("force") for call in connect.await_args_list)
+
+
+async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refresh(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Show myAir's schedule at the next ordinary refresh after the call was cancelled.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer, ("sensor", _FILTER))
+    applied, reply = Event(), Event()
+
+    async def hold_reply(
+        operation_name: str,
+        query: str,
+        initial: bool = False,
+        *,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Apply the update in the simulated myAir, then hold its reply.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            query (str): GraphQL document.
+            initial (bool): Whether the request is part of setup.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+        """
+        response = await myair.query(operation_name, query, initial, variables=variables)
+        if operation_name == "UpdateFgComponents":
+            applied.set()
+            await reply.wait()
+        return response
+
+    with patch.object(MyAirGraphQLClient, "query", side_effect=hold_reply):
+        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+        await applied.wait()
+        # Home Assistant cancels the call, such as when a script stops, before the reply.
+        action.cancel()
+        with pytest.raises(CancelledError):
+            await action
+
+    assert myair.device["filter"].total == 20
+    # An ordinary refresh, not a force poll, must request the equipment again.
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _sensor(hass, _FILTER) == ("10", 20)
+
+
 async def test_failed_update_still_refreshes_the_sensor(
     hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -880,3 +988,54 @@ async def test_actions_refuse_an_entity_of_another_cpap_device(
 
     assert err.value.translation_key == "equipment_other_device"
     assert myair.updates == []
+
+
+async def test_button_is_unavailable_after_a_failed_refresh(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Make the Replaced button unavailable after a failed refresh, as its sensor is.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer, ("button", _FILTER))
+    button = _entity_id(hass, "button", _FILTER)
+    loaded = hass.states.get(button)
+    assert loaded is not None
+    assert loaded.state != STATE_UNAVAILABLE
+
+    with patch.object(RESTClient, "get_sleep_records", side_effect=ClientError("offline")):
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    failed = hass.states.get(button)
+    assert failed is not None
+    assert failed.state == STATE_UNAVAILABLE
+
+
+async def test_replacement_without_a_date_uses_the_home_assistant_time_zone(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Date a button press and an action without a date by the local day, not UTC.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    await _load(hass, freezer, ("button", _FILTER), ("sensor", _FILTER))
+    await hass.config.async_set_time_zone("America/Los_Angeles")
+    # It is still January 20 in Los Angeles at this UTC time.
+    freezer.move_to("2026-01-21 03:00:00+00:00")
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": _entity_id(hass, "button", _FILTER)}, blocking=True
+    )
+    await _call(hass, "record_equipment_replacement", _FILTER)
+
+    assert [update["componentUpdates"][0]["replacedDate"] for _, update in myair.updates] == [
+        "2026-01-20",
+        "2026-01-20",
+    ]

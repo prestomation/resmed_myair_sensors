@@ -45,11 +45,11 @@ def _component(component_type: str | None, name: str | None, days: int | None) -
     return {"componentType": component_type, "localizedName": name, "replacementInfo": replacement}
 
 
-def _mask(code: str, name: str, *components: dict[str, Any]) -> dict[str, Any]:
+def _mask(code: str | None, name: str, *components: dict[str, Any]) -> dict[str, Any]:
     """Build a mask as myAir lists it.
 
     Args:
-        code (str): myAir mask code.
+        code (str | None): myAir mask code, or None when myAir gives none.
         name (str): Display name.
         *components (dict[str, Any]): Raw components of the mask.
 
@@ -137,18 +137,19 @@ async def _load(hass: HomeAssistant) -> MockConfigEntry:
     return entry
 
 
-def _registered(hass: HomeAssistant, key: str) -> er.RegistryEntry | None:
-    """Find a sensor in the entity registry.
+def _registered(hass: HomeAssistant, key: str, domain: str = "sensor") -> er.RegistryEntry | None:
+    """Find an equipment entity in the entity registry.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
-        key (str): Sensor key.
+        key (str): Component key.
+        domain (str): Entity domain, such as ``sensor`` or ``button``.
 
     Returns:
-        er.RegistryEntry | None: The registered sensor, if any.
+        er.RegistryEntry | None: The registered entity, if any.
     """
     registry = er.async_get(hass)
-    entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_{_SERIAL}_{key}")
+    entity_id = registry.async_get_entity_id(domain, DOMAIN, f"{DOMAIN}_{_SERIAL}_{key}")
     return registry.async_get(entity_id) if entity_id else None
 
 
@@ -398,6 +399,9 @@ async def test_changed_equipment_updates_the_matching_sensors(
     assert (state.state, state.attributes["due_date"]) == (STATE_UNKNOWN, None)
     added = _registered(hass, _OTHER_CUSHION)
     assert added is not None and added.disabled
+    added_button = _registered(hass, _OTHER_CUSHION, "button")
+    assert added_button is not None
+    assert added_button.disabled_by is er.RegistryEntryDisabler.INTEGRATION
 
     for emptied in (
         _payload([]),
@@ -433,4 +437,58 @@ async def test_account_without_equipment_is_checked_once_a_day(
 
     freezer.tick(timedelta(days=1))
     await _refresh(hass, entry)
+    assert _registered(hass, _FILTER) is not None
+
+
+@pytest.mark.parametrize("code", [None, ""], ids=["null", "empty"])
+async def test_mask_without_a_code_adds_no_equipment(
+    hass: HomeAssistant,
+    equipment_query: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+    code: str | None,
+) -> None:
+    """Skip a mask whose code myAir leaves empty, while the CPAP device's components remain.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        equipment_query (AsyncMock): myAir equipment query double.
+        freezer (FrozenDateTimeFactory): Clock.
+        code (str | None): Mask code myAir returns.
+    """
+    equipment_query.return_value = _payload(
+        [_component("AIR_FILTER", "Air Filter", 12)],
+        _mask(code, "AirFit F20", _component("CUSHION", "Cushion", 3)),
+    )
+    entry = await _load(hass)
+
+    equipment = {
+        item.unique_id
+        for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        if "equipment" in item.unique_id
+    }
+    assert equipment == {f"{DOMAIN}_{_SERIAL}_{_FILTER}"}
+
+
+async def test_failed_force_poll_does_not_skip_the_next_discovery(
+    hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
+) -> None:
+    """Discover equipment again at the next refresh after a failed force poll on a day with no equipment.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        equipment_query (AsyncMock): myAir equipment query double.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    equipment_query.return_value = _payload([])
+    entry = await _load(hass)
+    assert equipment_query.await_count == 1
+
+    equipment_query.configure_mock(side_effect=ClientError("offline"))
+    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    assert equipment_query.await_count == 2
+
+    equipment_query.configure_mock(side_effect=None, return_value=_standard())
+    freezer.tick(timedelta(minutes=30))
+    await _refresh(hass, entry)
+    assert equipment_query.await_count == 3
     assert _registered(hass, _FILTER) is not None
