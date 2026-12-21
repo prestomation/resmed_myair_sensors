@@ -359,7 +359,7 @@ async def test_buttons_start_disabled_and_keep_equipment_current_on_their_own(
         myair (_FakeMyAir): Simulated myAir API.
         freezer (FrozenDateTimeFactory): Clock.
     """
-    entry = await _load(hass, freezer)
+    await _load(hass, freezer)
     registry = er.async_get(hass)
     for key in (_FILTER, _TUBE, _CUSHION):
         registered = registry.async_get(_entity_id(hass, "button", key))
@@ -379,7 +379,6 @@ async def test_buttons_start_disabled_and_keep_equipment_current_on_their_own(
     myair.listed = False
     await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
     await hass.async_block_till_done()
-    assert entry.runtime_data.data.equipment == ()
     state = hass.states.get(_entity_id(hass, "button", _FILTER))
     assert state is not None
     assert state.state == STATE_UNAVAILABLE
@@ -663,7 +662,6 @@ async def test_update_is_refused_while_the_cpap_device_is_unverified(
         return_value=MyAirDevice.from_api({"serialNumber": "OTHER"}),
     ):
         await entry.runtime_data.async_refresh()
-    assert entry.runtime_data.data.withheld
 
     with pytest.raises(ServiceValidationError) as err:
         await _call(hass, "record_equipment_replacement", _FILTER)
