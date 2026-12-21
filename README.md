@@ -91,7 +91,7 @@ If two usernames produce the same action name, the action refreshes the entry th
 
 `resmed_myair.record_equipment_replacement` takes `entity_id`, a component's equipment replacement sensor or button, and an optional `date`. It records in myAir that the component was replaced on that date, or today if no date is given. A future date is refused.
 
-`resmed_myair.set_replacement_interval` takes `entity_id`, a component's equipment replacement sensor or button, and `days`, a whole number. It sets how many days myAir counts between replacements of the component. The number must be within the range myAir offers for the component: the minimum is 15 to 180 days depending on the component, and the maximum is 365 on the tested account.
+`resmed_myair.set_replacement_interval` takes `entity_id`, a component's equipment replacement sensor or button, and `days`, a whole number. It sets how many days myAir counts between replacements of the component. The number must be within the range myAir offers for the component. On the tested account, the minimum is 15 to 180 days depending on the component, and the maximum is 365.
 
 Both equipment actions update the component's sensor straight afterwards. They also work while its sensor and button are disabled.
 
