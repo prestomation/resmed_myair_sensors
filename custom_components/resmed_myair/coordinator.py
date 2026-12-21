@@ -497,6 +497,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                         )
                     except StaleSessionError:
                         # myAir rejected the session, so the update was not applied.
+                        self._require_loaded_entry("equipment_entry_unloaded")
                         await self.myair_client.connect(force=True)
                         self._require_loaded_entry("equipment_entry_unloaded")
                         await self._async_send_equipment_update(
