@@ -889,8 +889,13 @@ async def test_update_is_not_resent_with_a_forced_sign_in_once_the_entry_unloads
     assert not any(call.kwargs.get("force") for call in connect.await_args_list)
 
 
+@pytest.mark.parametrize(
+    "held_operation",
+    ["UpdateFgComponents", "GetEquipment"],
+    ids=["during-update", "during-follow-up-refresh"],
+)
 async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refresh(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory, held_operation: str
 ) -> None:
     """Show myAir's schedule at the next ordinary refresh after the call was cancelled.
 
@@ -898,6 +903,7 @@ async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refr
         hass (HomeAssistant): Home Assistant instance.
         myair (_FakeMyAir): Simulated myAir API.
         freezer (FrozenDateTimeFactory): Clock.
+        held_operation (str): myAir request that is waiting when the call is cancelled.
     """
     entry = await _load(hass, freezer, ("sensor", _FILTER))
     applied, reply = Event(), Event()
@@ -909,7 +915,7 @@ async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refr
         *,
         variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Apply the update in the simulated myAir, then hold its reply.
+        """Answer in the simulated myAir, holding the reply to the held operation.
 
         Args:
             operation_name (str): GraphQL operation name.
@@ -921,7 +927,7 @@ async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refr
             dict[str, Any]: GraphQL response.
         """
         response = await myair.query(operation_name, query, initial, variables=variables)
-        if operation_name == "UpdateFgComponents":
+        if operation_name == held_operation:
             applied.set()
             await reply.wait()
         return response

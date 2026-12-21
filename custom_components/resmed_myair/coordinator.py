@@ -414,7 +414,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         fetched_at = self._equipment_fetched_at
         fetched_today = fetched_at is not None and dt_util.as_local(fetched_at).date() == today
         forced = self._equipment_forced
-        self._equipment_forced = False
 
         prefix = sensor_unique_id(self.config_entry.entry_id, serial, EQUIPMENT_KEY_PREFIX)
         registered = [
@@ -447,9 +446,10 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             self._equipment = ()
             self._equipment_fetched_at = None
             if not registered:
-                # A failure clears an earlier successful discovery today, so the next
-                # refresh retries it. Discovery is retried once, so an account whose
-                # requests always fail is not asked at every refresh.
+                # The first failure of the day clears an earlier successful discovery, so
+                # the next refresh retries it. After a second failure discovery waits for
+                # the next day, so an account whose requests always fail is not asked at
+                # every refresh.
                 self._equipment_discovery_date = (
                     today if self._equipment_discovery_failed == today else None
                 )
@@ -457,6 +457,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         else:
             self._equipment_fetched_at = now
             self._equipment_discovery_date = today
+        # Cleared only once the request has finished, so a refresh cancelled while it
+        # waits on myAir leaves the next refresh to request the equipment again.
+        self._equipment_forced = False
         return self._equipment
 
     async def async_update_equipment(
