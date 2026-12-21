@@ -66,6 +66,9 @@
         "equipment_invalid_entity": {
             "message": "Select an equipment replacement sensor or button of a myAir account."
         },
+        "equipment_other_device": {
+            "message": "This equipment entity belongs to a CPAP device that this entry no longer tracks."
+        },
         "equipment_unknown_component": {
             "message": "myAir no longer lists this component."
         },

@@ -17,7 +17,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.dt import parse_date
 
 from .const import DOMAIN, EQUIPMENT_ENTITY_DOMAINS, EQUIPMENT_KEY_PREFIX
-from .coordinator import TIMELINE_REQUEST_ERRORS, MyAirDataUpdateCoordinator
+from .coordinator import TIMELINE_REQUEST_ERRORS, MyAirDataUpdateCoordinator, sensor_unique_id
 
 _TIMELINE_ACTION = "get_nightly_timeline"
 _REPLACEMENT_ACTION = "record_equipment_replacement"
@@ -39,7 +39,7 @@ def _equipment_target(
 
     Raises:
         ServiceValidationError: The entity is not a myAir equipment entity of a
-            loaded entry.
+            loaded entry, or it belongs to a CPAP device the entry no longer tracks.
     """
     entity_id = call.data.get(ATTR_ENTITY_ID)
     if isinstance(entity_id, list) and len(entity_id) == 1:
@@ -63,6 +63,14 @@ def _equipment_target(
             translation_domain=DOMAIN, translation_key="equipment_entry_unloaded"
         )
     coordinator: MyAirDataUpdateCoordinator = config_entry.runtime_data
+    serial = coordinator.data.serial
+    if serial is not None and entry.unique_id != sensor_unique_id(
+        config_entry.entry_id, serial, key
+    ):
+        # A leftover entity of a CPAP device the entry no longer tracks.
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="equipment_other_device"
+        )
     return coordinator, key
 
 

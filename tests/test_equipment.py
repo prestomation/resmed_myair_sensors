@@ -319,6 +319,32 @@ async def test_failed_request_makes_equipment_unknown_like_other_sensors(
     assert _state(hass, _FILTER).state == "10"
 
 
+async def test_failed_discovery_is_retried_at_the_next_refresh(
+    hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
+) -> None:
+    """Request the equipment again at the next refresh when discovery fails.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        equipment_query (AsyncMock): myAir equipment query double.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    equipment_query.configure_mock(side_effect=ClientError("offline"))
+    entry = await _load(hass)
+    assert _registered(hass, _FILTER) is None
+
+    equipment_query.configure_mock(side_effect=None, return_value=_standard())
+    freezer.tick(timedelta(minutes=30))
+    await _refresh(hass, entry)
+    assert equipment_query.await_count == 2
+    assert _registered(hass, _FILTER) is not None
+
+    # Once discovery succeeds, it is not repeated the same day.
+    freezer.tick(timedelta(minutes=30))
+    await _refresh(hass, entry)
+    assert equipment_query.await_count == 2
+
+
 async def test_changed_equipment_updates_the_matching_sensors(
     hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
 ) -> None:

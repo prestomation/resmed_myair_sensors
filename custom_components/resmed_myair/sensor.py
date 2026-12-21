@@ -15,7 +15,6 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -24,7 +23,6 @@ from homeassistant.util import dt as dt_util
 from .const import (
     DEVICE_SENSOR_DESCRIPTIONS,
     DOMAIN,
-    EQUIPMENT_KEY_PREFIX,
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     NIGHTLY_TIMELINE_KEY,
     SLEEP_RECORD_INDEX_FIELDS,
@@ -33,7 +31,7 @@ from .const import (
     USAGE_KEY,
     VERSION,
 )
-from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
+from .coordinator import MyAirDataUpdateCoordinator, registered_equipment_names, sensor_unique_id
 from .models import MyAirCoordinatorData, MyAirDevice, MyAirSleepRecord
 from .recorder import (
     HISTORICAL_STATISTICS,
@@ -157,17 +155,13 @@ async def async_setup_entry(
     # does not list its component, such as after a failed request, and is then unknown.
     serial = _coordinator_data(coordinator).serial
     if serial is not None:
-        prefix = sensor_unique_id(config_entry.entry_id, serial, EQUIPMENT_KEY_PREFIX)
-        registered: dict[str, str] = {}
-        for entry in er.async_entries_for_config_entry(er.async_get(hass), config_entry.entry_id):
-            # Equipment keys contain no underscores, so the key follows the last one.
-            key = entry.unique_id.rpartition("_")[2]
-            if (
-                entry.domain == Platform.SENSOR
-                and entry.unique_id.startswith(prefix)
-                and key not in known_equipment
-            ):
-                registered[key] = entry.original_name or key
+        registered = {
+            key: name
+            for key, name in registered_equipment_names(
+                hass, config_entry.entry_id, serial, Platform.SENSOR
+            ).items()
+            if key not in known_equipment
+        }
         if registered:
             known_equipment.update(registered)
             async_add_entities(

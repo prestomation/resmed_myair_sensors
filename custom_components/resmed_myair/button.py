@@ -2,6 +2,7 @@
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -9,8 +10,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
-from .models import MyAirCoordinatorData, MyAirEquipmentComponent
+from .coordinator import MyAirDataUpdateCoordinator, registered_equipment_names, sensor_unique_id
+from .models import MyAirCoordinatorData
 
 
 async def async_setup_entry(
@@ -43,12 +44,34 @@ async def async_setup_entry(
             known_equipment.update(component.key for component in new_components)
             async_add_entities(
                 [
-                    MyAirEquipmentReplacedButton(component, data.serial, coordinator)
+                    MyAirEquipmentReplacedButton(
+                        component.key, f"CPAP {component.name} Replaced", data.serial, coordinator
+                    )
                     for component in new_components
                 ]
             )
 
     add_equipment_buttons()
+
+    # A registered button exists even while myAir does not list its component, such as
+    # after a failed request, and is then unavailable.
+    data = coordinator.data
+    if isinstance(data, MyAirCoordinatorData) and data.serial is not None:
+        registered = {
+            key: name
+            for key, name in registered_equipment_names(
+                hass, config_entry.entry_id, data.serial, Platform.BUTTON
+            ).items()
+            if key not in known_equipment
+        }
+        if registered:
+            known_equipment.update(registered)
+            async_add_entities(
+                [
+                    MyAirEquipmentReplacedButton(key, name, data.serial, coordinator)
+                    for key, name in registered.items()
+                ]
+            )
     config_entry.async_on_unload(coordinator.async_add_listener(add_equipment_buttons))
 
 
@@ -59,25 +82,21 @@ class MyAirEquipmentReplacedButton(CoordinatorEntity[MyAirDataUpdateCoordinator]
     _attr_icon = "mdi:autorenew"
 
     def __init__(
-        self,
-        component: MyAirEquipmentComponent,
-        serial: str,
-        coordinator: MyAirDataUpdateCoordinator,
+        self, key: str, name: str, serial: str, coordinator: MyAirDataUpdateCoordinator
     ) -> None:
         """Initialize the button for a component.
 
         Args:
-            component (MyAirEquipmentComponent): Component as first listed by myAir.
+            key (str): Key of the equipment component.
+            name (str): Entity name.
             serial (str): Serial of the Configured CPAP Device.
             coordinator (MyAirDataUpdateCoordinator): Coordinator that sends the update.
         """
         super().__init__(coordinator)
-        self.component_key = component.key
-        self._attr_name = f"CPAP {component.name} Replaced"
+        self.component_key = key
+        self._attr_name = name
         # The same unique ID as the component's sensor, in the button domain.
-        self._attr_unique_id = sensor_unique_id(
-            coordinator.config_entry.entry_id, serial, component.key
-        )
+        self._attr_unique_id = sensor_unique_id(coordinator.config_entry.entry_id, serial, key)
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, serial)})
 
     @property

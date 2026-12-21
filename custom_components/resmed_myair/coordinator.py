@@ -10,7 +10,7 @@ from typing import Any
 from aiohttp import ClientError
 from aiohttp.http_exceptions import HttpProcessingError
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
@@ -90,6 +90,31 @@ def sensor_unique_id(config_entry_id: str, serial: str | None, key: str) -> str:
     """
     marker = serial or f"{_PROVISIONAL_MARKER}{config_entry_id}"
     return f"{DOMAIN}_{marker}_{key}"
+
+
+@callback
+def registered_equipment_names(
+    hass: HomeAssistant, config_entry_id: str, serial: str, domain: str
+) -> dict[str, str]:
+    """Return the registered equipment entities of one domain for a CPAP device.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        config_entry_id (str): Entry that owns the entities.
+        serial (str): Serial of the Configured CPAP Device.
+        domain (str): Entity domain, such as ``sensor`` or ``button``.
+
+    Returns:
+        dict[str, str]: Entity name by component key.
+    """
+    prefix = sensor_unique_id(config_entry_id, serial, EQUIPMENT_KEY_PREFIX)
+    names: dict[str, str] = {}
+    for entry in er.async_entries_for_config_entry(er.async_get(hass), config_entry_id):
+        if entry.domain == domain and entry.unique_id.startswith(prefix):
+            # Equipment keys contain no underscores, so the key follows the last one.
+            key = entry.unique_id.rpartition("_")[2]
+            names[key] = entry.original_name or key
+    return names
 
 
 def _check_interval(component: MyAirEquipmentComponent, recurrence_days: int | None) -> None:
@@ -372,8 +397,8 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
 
         While any equipment sensor or button is enabled, the data is requested again
         after a few hours, on a new day, at the refresh after a failed request, or by a
-        force poll. While none is registered, it is requested at most once a day so
-        that the entities can be created.
+        force poll. While none is registered, it is requested once a day so that the
+        entities can be created, and again at the next refresh if that request fails.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
@@ -410,7 +435,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         elif self._equipment_discovery_date == today and not forced:
             return self._equipment
 
-        self._equipment_discovery_date = today
         try:
             async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
                 self._equipment = await self.myair_client.get_equipment(serial)
@@ -422,6 +446,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             self._equipment_fetched_at = None
         else:
             self._equipment_fetched_at = now
+            self._equipment_discovery_date = today
         return self._equipment
 
     async def async_update_equipment(
@@ -432,6 +457,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         recurrence_days: int | None = None,
     ) -> None:
         """Record a replacement or a new interval in myAir, then refresh the equipment.
+
+        The equipment is refreshed even when the update fails, because myAir may
+        have applied an update whose answer was lost.
 
         Args:
             key (str): Key of the equipment component.
@@ -444,6 +472,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                 unverified, the entry was unloaded, or the interval is outside the
                 limits myAir offers for the component.
         """
+        request_error: Exception | None = None
         async with self._client_lock:
             self._require_loaded_entry("equipment_entry_unloaded")
             serial = self._serial
@@ -454,30 +483,50 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             try:
                 async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
                     await self.myair_client.connect()
-                    component = await self._async_equipment_component(serial, key)
-                    _check_interval(component, recurrence_days)
+                    self._require_loaded_entry("equipment_entry_unloaded")
                     try:
-                        await self.myair_client.update_equipment(
-                            serial,
-                            component,
-                            replaced_date=replaced_date,
-                            recurrence_days=recurrence_days,
+                        await self._async_send_equipment_update(
+                            serial, key, replaced_date, recurrence_days
                         )
                     except StaleSessionError:
                         # myAir rejected the session, so the update was not applied.
                         await self.myair_client.connect(force=True)
-                        await self.myair_client.update_equipment(
-                            serial,
-                            component,
-                            replaced_date=replaced_date,
-                            recurrence_days=recurrence_days,
+                        self._require_loaded_entry("equipment_entry_unloaded")
+                        await self._async_send_equipment_update(
+                            serial, key, replaced_date, recurrence_days
                         )
             except TIMELINE_REQUEST_ERRORS as err:
                 _LOGGER.debug("Equipment update failed: %s", type(err).__name__)
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="equipment_update_failed"
-                ) from err
+                request_error = err
         await self.async_force_poll()
+        if request_error is not None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="equipment_update_failed"
+            ) from request_error
+
+    async def _async_send_equipment_update(
+        self,
+        serial: str,
+        key: str,
+        replaced_date: date | None,
+        recurrence_days: int | None,
+    ) -> None:
+        """Find the component, check the interval, and send the update to myAir.
+
+        Args:
+            serial (str): Serial of the Configured CPAP Device.
+            key (str): Key of the equipment component.
+            replaced_date (date | None): Date the component was replaced.
+            recurrence_days (int | None): New number of days between replacements.
+        """
+        component = await self._async_equipment_component(serial, key)
+        _check_interval(component, recurrence_days)
+        await self.myair_client.update_equipment(
+            serial,
+            component,
+            replaced_date=replaced_date,
+            recurrence_days=recurrence_days,
+        )
 
     async def _async_equipment_component(self, serial: str, key: str) -> MyAirEquipmentComponent:
         """Return a component from the latest equipment data, requesting it if needed.

@@ -1,5 +1,6 @@
 """Test recording equipment replacements and intervals through Home Assistant."""
 
+from asyncio import Event
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -49,6 +50,8 @@ class _FakeMyAir:
         listed (bool): Whether myAir lists the equipment.
         failures (list[Exception | dict[str, Any]]): Errors to raise, or responses to
             return, for the next update requests.
+        lookup_failures (list[Exception]): Errors to raise for the next equipment
+            requests.
         updates (list[tuple[str, dict[str, Any]]]): Update requests received.
     """
 
@@ -61,7 +64,24 @@ class _FakeMyAir:
     cushion: _Component = field(default_factory=lambda: _Component(date(2026, 1, 10), 30))
     listed: bool = True
     failures: list[Exception | dict[str, Any]] = field(default_factory=list)
+    lookup_failures: list[Exception] = field(default_factory=list)
     updates: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+
+    @staticmethod
+    def _raise(failure: Exception) -> None:
+        """Raise a queued myAir failure.
+
+        Args:
+            failure (Exception): Failure to raise.
+
+        Raises:
+            HttpProcessingError: myAir answered with an error.
+            StaleSessionError: myAir refused the session as unauthorized.
+        """
+        if isinstance(failure, StaleSessionError):
+            raise StaleSessionError(str(failure))
+        assert isinstance(failure, HttpProcessingError)
+        raise HttpProcessingError(code=failure.code, message=failure.message)
 
     @staticmethod
     def _component(component_type: str, name: str, item: _Component) -> dict[str, Any]:
@@ -158,22 +178,18 @@ class _FakeMyAir:
         Returns:
             dict[str, Any]: GraphQL response.
 
-        Raises:
-            HttpProcessingError: The next queued update fails with a GraphQL error.
-            StaleSessionError: The next queued update is refused as unauthorized.
         """
         if operation_name == "GetEquipment":
+            if self.lookup_failures:
+                self._raise(self.lookup_failures.pop(0))
             return self._equipment()
         assert variables is not None
         self.updates.append((operation_name, dict(variables["input"])))
         if self.failures:
             failure = self.failures.pop(0)
-            if isinstance(failure, StaleSessionError):
-                raise StaleSessionError(str(failure))
-            if isinstance(failure, HttpProcessingError):
-                raise HttpProcessingError(code=failure.code, message=failure.message)
-            assert isinstance(failure, dict)
-            return failure
+            if isinstance(failure, dict):
+                return failure
+            self._raise(failure)
         update_input = variables["input"]
         if operation_name == "UpdateFgComponents":
             assert update_input["serialNumber"] == _SERIAL
@@ -666,4 +682,145 @@ async def test_update_is_refused_while_the_cpap_device_is_unverified(
     with pytest.raises(ServiceValidationError) as err:
         await _call(hass, "record_equipment_replacement", _FILTER)
     assert err.value.translation_key == "equipment_device_unverified"
+    assert myair.updates == []
+
+
+async def test_registered_button_stays_after_a_failed_lookup_at_setup(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep an enabled button as an unavailable entity when setup cannot get the equipment.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer, ("button", _FILTER))
+    myair.lookup_failures.append(HttpProcessingError(code=500, message="Unavailable"))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(_entity_id(hass, "button", _FILTER))
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
+    assert "restored" not in state.attributes
+    assert state.name == "CPAP Filter Replaced"
+
+    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    state = hass.states.get(_entity_id(hass, "button", _FILTER))
+    assert state is not None
+    assert state.state != STATE_UNAVAILABLE
+
+
+async def test_update_looks_up_equipment_again_after_myair_rejects_the_session(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Sign in again when myAir refuses the session while an action looks up the equipment.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    # After a reload with every equipment entity disabled, nothing is loaded.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    myair.lookup_failures.append(StaleSessionError("unauthorized"))
+
+    with patch.object(RESTClient, "connect", return_value="SUCCESS") as connect:
+        await _call(hass, "set_replacement_interval", _FILTER, days=20)
+
+    assert any(call.kwargs.get("force") for call in connect.await_args_list)
+    assert len(myair.updates) == 1
+    assert myair.device["filter"].total == 20
+
+
+async def test_update_is_not_sent_once_the_entry_starts_unloading(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Refuse an update whose sign-in finishes after the entry started to unload.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    signing_in, finish_sign_in = Event(), Event()
+
+    async def pause_sign_in(*_args: object, **_kwargs: object) -> str:
+        """Hold the action's sign-in until the entry has been unloaded.
+
+        Args:
+            *_args (object): Positional arguments of the sign-in.
+            **_kwargs (object): Keyword arguments of the sign-in.
+
+        Returns:
+            str: Successful sign-in result.
+        """
+        signing_in.set()
+        await finish_sign_in.wait()
+        return "SUCCESS"
+
+    with patch.object(RESTClient, "connect", side_effect=pause_sign_in):
+        action = hass.async_create_task(_call(hass, "record_equipment_replacement", _FILTER))
+        await signing_in.wait()
+        try:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+        finally:
+            finish_sign_in.set()
+        with pytest.raises(ServiceValidationError) as err:
+            await action
+
+    assert err.value.translation_key == "equipment_entry_unloaded"
+    assert myair.updates == []
+
+
+async def test_failed_update_still_refreshes_the_sensor(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Show myAir's schedule after an update whose answer was lost but which was applied.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    await _load(hass, freezer, ("sensor", _FILTER))
+    # myAir applies the interval, but the answer to the update is an error.
+    myair.device["filter"].total = 20
+    myair.failures.append(HttpProcessingError(code=504, message="Gateway Timeout"))
+
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "set_replacement_interval", _FILTER, days=20)
+
+    assert err.value.translation_key == "equipment_update_failed"
+    assert _sensor(hass, _FILTER)[1] == 20
+
+
+async def test_actions_refuse_an_entity_of_another_cpap_device(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Refuse a leftover equipment entity of a CPAP device the entry no longer tracks.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer)
+    leftover = er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{DOMAIN}_OLD999_{_FILTER}", config_entry=entry
+    )
+
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            DOMAIN,
+            "record_equipment_replacement",
+            {"entity_id": leftover.entity_id},
+            blocking=True,
+        )
+
+    assert err.value.translation_key == "equipment_other_device"
     assert myair.updates == []
