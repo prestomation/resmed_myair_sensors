@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from aiohttp import ClientError
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 import pytest
@@ -273,13 +273,13 @@ async def test_enabled_sensor_reuses_the_response_within_the_day(
     ],
     ids=["network", "outage", "malformed"],
 )
-async def test_failed_request_leaves_other_sensors_working(
+async def test_failed_request_makes_equipment_unknown_like_other_sensors(
     hass: HomeAssistant,
     equipment_query: AsyncMock,
     freezer: FrozenDateTimeFactory,
     failure: dict[str, Any],
 ) -> None:
-    """Keep today's countdown after a failure, but never carry it into another day.
+    """Show unknown after a failed request, as other sensors do, and retry at the next refresh.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -290,24 +290,31 @@ async def test_failed_request_leaves_other_sensors_working(
     await hass.config.async_set_time_zone("UTC")
     entry = await _load(hass)
     await _enable(hass, freezer, _FILTER)
+    equipment_query.reset_mock()
     equipment_query.configure_mock(**failure)
 
     freezer.move_to("2026-01-20 18:00:00+00:00")
     await _refresh(hass, entry)
-    assert _state(hass, _FILTER).state == "12"
-
-    freezer.move_to("2026-01-21 00:01:00+00:00")
-    await _refresh(hass, entry)
     assert _state(hass, _FILTER).state == STATE_UNKNOWN
+    assert _state(hass, _FILTER).attributes["due_date"] is None
     assert _state(hass, "ahi").state == "0.6"
 
-    # A failure while loading also recovers without another reload.
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    assert _state(hass, _FILTER).state == STATE_UNAVAILABLE
+    freezer.move_to("2026-01-20 18:05:00+00:00")
     equipment_query.configure_mock(side_effect=None, return_value=_standard(11))
     await _refresh(hass, entry)
+    assert equipment_query.await_count == 2
     assert _state(hass, _FILTER).state == "11"
+
+    # A failure while loading also gives unknown, not a missing entity.
+    equipment_query.configure_mock(**failure)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = _state(hass, _FILTER)
+    assert state.state == STATE_UNKNOWN
+    assert state.name == "CPAP Air Filter Replacement Days"
+    equipment_query.configure_mock(side_effect=None, return_value=_standard(10))
+    await _refresh(hass, entry)
+    assert _state(hass, _FILTER).state == "10"
 
 
 async def test_changed_equipment_updates_the_matching_sensors(

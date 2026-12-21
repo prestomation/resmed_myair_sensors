@@ -371,15 +371,16 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         """Return equipment data, requesting it only when an entity needs it.
 
         While any equipment sensor or button is enabled, the data is requested again
-        after a few hours, on a new day, or by a force poll. While none is registered,
-        it is requested at most once a day so that the entities can be created.
+        after a few hours, on a new day, at the refresh after a failed request, or by a
+        force poll. While none is registered, it is requested at most once a day so
+        that the entities can be created.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
 
         Returns:
             tuple[MyAirEquipmentComponent, ...]: Components from the latest response.
-                Empty when nothing was received today for an enabled sensor.
+                Empty after a failed request.
         """
         now = dt_util.utcnow()
         today = dt_util.as_local(now).date()
@@ -415,9 +416,10 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                 self._equipment = await self.myair_client.get_equipment(serial)
         except TIMELINE_REQUEST_ERRORS as err:
             _LOGGER.debug("Equipment lookup failed: %s", type(err).__name__)
-            # Yesterday's countdown would be wrong today.
-            if not fetched_today:
-                self._equipment = ()
+            # Like other data a refresh cannot get, the sensors become unknown, and the
+            # next refresh requests the equipment again.
+            self._equipment = ()
+            self._equipment_fetched_at = None
         else:
             self._equipment_fetched_at = now
         return self._equipment

@@ -126,7 +126,7 @@ If myAir tracks replacement dates for your equipment, the integration adds a dis
 
 * While none of these sensors or buttons exist, the integration checks for equipment once a day. While at least one is enabled, it updates them about every six hours and at the start of each day. Use `force_poll` to update them right away. If they all exist but are disabled, the integration doesn't request equipment data.
 * When myAir lists a new component, such as one from a new mask, a new disabled sensor and button are added at the next equipment update. A sensor whose component is no longer listed, or has no replacement date, becomes unknown, and its button becomes unavailable.
-* If an update fails, the sensors keep that day's values, then become unknown the next day until an update succeeds.
+* If an equipment update fails, the sensors become unknown and the buttons unavailable, as other sensors do when myAir doesn't return their data. The next update tries again.
 * To record a replacement, press the component's button, which uses today's date, or use `record_equipment_replacement` to give an earlier date. To change how often a component is due, use `set_replacement_interval`. See [Services](#services). The changes appear in the myAir app as well. If myAir refuses a change, Home Assistant shows an error and the sensor keeps its previous value.
 
 ## Replacing your CPAP device

@@ -13,8 +13,9 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTime
+from homeassistant.const import Platform, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -23,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     DEVICE_SENSOR_DESCRIPTIONS,
     DOMAIN,
+    EQUIPMENT_KEY_PREFIX,
     MAX_DAILY_USAGE_ATTRIBUTE_DAYS,
     NIGHTLY_TIMELINE_KEY,
     SLEEP_RECORD_INDEX_FIELDS,
@@ -32,7 +34,7 @@ from .const import (
     VERSION,
 )
 from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
-from .models import MyAirCoordinatorData, MyAirDevice, MyAirEquipmentComponent, MyAirSleepRecord
+from .models import MyAirCoordinatorData, MyAirDevice, MyAirSleepRecord
 from .recorder import (
     HISTORICAL_STATISTICS,
     TIMELINE_STATISTICS,
@@ -141,10 +143,36 @@ async def async_setup_entry(
         if new_components:
             known_equipment.update(component.key for component in new_components)
             async_add_entities(
-                [MyAirEquipmentSensor(component, coordinator) for component in new_components]
+                [
+                    MyAirEquipmentSensor(
+                        component.key, f"CPAP {component.name} Replacement Days", coordinator
+                    )
+                    for component in new_components
+                ]
             )
 
     add_equipment_sensors()
+
+    # Like the other sensors, a registered equipment sensor exists even while myAir
+    # does not list its component, such as after a failed request, and is then unknown.
+    serial = _coordinator_data(coordinator).serial
+    if serial is not None:
+        prefix = sensor_unique_id(config_entry.entry_id, serial, EQUIPMENT_KEY_PREFIX)
+        registered: dict[str, str] = {}
+        for entry in er.async_entries_for_config_entry(er.async_get(hass), config_entry.entry_id):
+            # Equipment keys contain no underscores, so the key follows the last one.
+            key = entry.unique_id.rpartition("_")[2]
+            if (
+                entry.domain == Platform.SENSOR
+                and entry.unique_id.startswith(prefix)
+                and key not in known_equipment
+            ):
+                registered[key] = entry.original_name or key
+        if registered:
+            known_equipment.update(registered)
+            async_add_entities(
+                [MyAirEquipmentSensor(key, name, coordinator) for key, name in registered.items()]
+            )
     config_entry.async_on_unload(coordinator.async_add_listener(add_equipment_sensors))
 
 
@@ -354,19 +382,18 @@ class MyAirNightlyTimeline(MyAirBaseSensor):
 class MyAirEquipmentSensor(MyAirBaseSensor):
     """Report the days left before one equipment component is due for replacement."""
 
-    def __init__(
-        self, component: MyAirEquipmentComponent, coordinator: MyAirDataUpdateCoordinator
-    ) -> None:
+    def __init__(self, key: str, name: str, coordinator: MyAirDataUpdateCoordinator) -> None:
         """Initialize the optional replacement countdown for a component.
 
         Args:
-            component (MyAirEquipmentComponent): Component as first listed by myAir.
+            key (str): Key of the equipment component.
+            name (str): Entity name.
             coordinator (MyAirDataUpdateCoordinator): Coordinator supplying the sensor snapshot.
         """
         super().__init__(
-            f"CPAP {component.name} Replacement Days",
+            name,
             SensorEntityDescription(
-                key=component.key,
+                key=key,
                 device_class=SensorDeviceClass.DURATION,
                 native_unit_of_measurement=UnitOfTime.DAYS,
                 icon="mdi:calendar-refresh",
