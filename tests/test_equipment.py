@@ -256,6 +256,11 @@ async def test_enabled_sensor_reuses_the_response_within_the_day(
     assert equipment_query.await_count == 1
     assert _state(hass, _FILTER).state == "90"
 
+    # The force poll's request is used once: the next refresh reuses its response.
+    freezer.move_to("2026-01-20 16:29:00+00:00")
+    await _refresh(hass, entry)
+    assert equipment_query.await_count == 1
+
     freezer.move_to("2026-01-20 22:00:00+00:00")
     await _refresh(hass, entry)
     assert equipment_query.await_count == 2
