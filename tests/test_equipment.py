@@ -348,7 +348,7 @@ async def test_failed_discovery_is_retried_at_the_next_refresh(
 async def test_failed_discovery_is_retried_once_a_day(
     hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Stop asking for the day after discovery fails twice, then try again the next day.
+    """Stop asking for the day after discovery fails twice unless forced, then try again the next day.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -363,9 +363,12 @@ async def test_failed_discovery_is_retried_once_a_day(
         await _refresh(hass, entry)
     assert equipment_query.await_count == 2
 
+    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    assert equipment_query.await_count == 3
+
     freezer.move_to("2026-01-21 00:01:00+00:00")
     await _refresh(hass, entry)
-    assert equipment_query.await_count == 3
+    assert equipment_query.await_count == 4
 
 
 async def test_changed_equipment_updates_the_matching_sensors(
