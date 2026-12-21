@@ -440,6 +440,39 @@ async def test_account_without_equipment_is_checked_once_a_day(
     assert _registered(hass, _FILTER) is not None
 
 
+@pytest.mark.parametrize(
+    ("device_list", "lookups"),
+    [({}, 2), ([], 1)],
+    ids=["malformed", "empty"],
+)
+async def test_malformed_device_list_is_retried_unlike_an_empty_one(
+    hass: HomeAssistant,
+    equipment_query: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+    device_list: Any,
+    lookups: int,
+) -> None:
+    """Retry discovery at the next refresh when myAir sends a device list that is not a list.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        equipment_query (AsyncMock): myAir equipment query double.
+        freezer (FrozenDateTimeFactory): Clock.
+        device_list (Any): ``fgDevices`` value myAir returns.
+        lookups (int): Equipment requests made once the next refresh has run.
+    """
+    await hass.config.async_set_time_zone("UTC")
+    equipment_query.return_value = {
+        "data": {"getPatientWrapper": {"fgDevices": device_list, "masks": []}}
+    }
+    entry = await _load(hass)
+
+    freezer.tick(timedelta(minutes=30))
+    await _refresh(hass, entry)
+    assert equipment_query.await_count == lookups
+    assert _registered(hass, _FILTER) is None
+
+
 @pytest.mark.parametrize("code", [None, ""], ids=["null", "empty"])
 async def test_mask_without_a_code_adds_no_equipment(
     hass: HomeAssistant,
