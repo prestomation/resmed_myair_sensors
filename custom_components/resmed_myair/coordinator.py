@@ -447,7 +447,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         async with self._client_lock:
             self._require_loaded_entry("equipment_entry_unloaded")
             serial = self._serial
-            if serial is None or self.data is None or self.data.withheld:
+            if serial is None or self.data.withheld:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="equipment_device_unverified"
                 )
