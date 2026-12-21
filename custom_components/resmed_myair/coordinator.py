@@ -477,8 +477,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="equipment_update_failed"
                 ) from err
-        self._equipment_forced = True
-        await self.async_refresh()
+        await self.async_force_poll()
 
     async def _async_equipment_component(self, serial: str, key: str) -> MyAirEquipmentComponent:
         """Return a component from the latest equipment data, requesting it if needed.
