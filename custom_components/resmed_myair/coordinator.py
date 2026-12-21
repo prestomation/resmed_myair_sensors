@@ -1,6 +1,6 @@
 """Device coordinator for resmed_myair."""
 
-from asyncio import Lock, timeout
+from asyncio import CancelledError, Lock, timeout
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -408,12 +408,16 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         Returns:
             tuple[MyAirEquipmentComponent, ...]: Components from the latest response.
                 Empty after a failed request.
+
+        Raises:
+            CancelledError: The refresh was cancelled while it waited on myAir.
         """
         now = dt_util.utcnow()
         today = dt_util.as_local(now).date()
         fetched_at = self._equipment_fetched_at
         fetched_today = fetched_at is not None and dt_util.as_local(fetched_at).date() == today
         forced = self._equipment_forced
+        self._equipment_forced = False
 
         prefix = sensor_unique_id(self.config_entry.entry_id, serial, EQUIPMENT_KEY_PREFIX)
         registered = [
@@ -439,6 +443,11 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         try:
             async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
                 self._equipment = await self.myair_client.get_equipment(serial)
+        except CancelledError:
+            # A refresh cancelled while it waits on myAir, such as the one after an
+            # update whose action was stopped, leaves its forced request to the next one.
+            self._equipment_forced = self._equipment_forced or forced
+            raise
         except TIMELINE_REQUEST_ERRORS as err:
             _LOGGER.debug("Equipment lookup failed: %s", type(err).__name__)
             # Like other data a refresh cannot get, the sensors become unknown, and the
@@ -457,9 +466,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         else:
             self._equipment_fetched_at = now
             self._equipment_discovery_date = today
-        # Cleared only once the request has finished, so a refresh cancelled while it
-        # waits on myAir leaves the next refresh to request the equipment again.
-        self._equipment_forced = False
         return self._equipment
 
     async def async_update_equipment(

@@ -1,6 +1,6 @@
 """Test recording equipment replacements and intervals through Home Assistant."""
 
-from asyncio import CancelledError, Event
+from asyncio import CancelledError, Event, sleep
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -945,6 +945,67 @@ async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refr
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert _sensor(hass, _FILTER) == ("10", 20)
+
+
+async def test_force_poll_during_a_refresh_still_requests_equipment(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Request equipment for a force poll that arrives while a refresh waits on myAir.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer, ("sensor", _FILTER))
+    coordinator = entry.runtime_data
+    # The equipment is old enough that the next ordinary refresh requests it.
+    freezer.tick(timedelta(hours=7))
+    sent, release = Event(), Event()
+    lookups: list[str] = []
+
+    async def hold_first_lookup(
+        operation_name: str,
+        query: str,
+        initial: bool = False,
+        *,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Answer in the simulated myAir, holding the first equipment reply.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            query (str): GraphQL document.
+            initial (bool): Whether the request is part of setup.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+        """
+        response = await myair.query(operation_name, query, initial, variables=variables)
+        if operation_name == "GetEquipment":
+            lookups.append(operation_name)
+            if len(lookups) == 1:
+                sent.set()
+                await release.wait()
+        return response
+
+    with patch.object(MyAirGraphQLClient, "query", side_effect=hold_first_lookup):
+        scheduled = hass.async_create_task(coordinator.async_refresh())
+        await sent.wait()
+        # The schedule changes in myAir after the held answer was built.
+        myair.device["filter"].total = 20
+        forced = hass.async_create_task(coordinator.async_force_poll())
+        # Let the force poll start while the first refresh still waits on myAir.
+        for _ in range(5):
+            await sleep(0)
+        release.set()
+        await scheduled
+        await forced
+        await hass.async_block_till_done()
+
+    assert len(lookups) == 2
+    assert _sensor(hass, _FILTER)[1] == 20
 
 
 async def test_failed_update_still_refreshes_the_sensor(
