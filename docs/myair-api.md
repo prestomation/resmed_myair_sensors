@@ -1,6 +1,6 @@
 # Observed myAir API
 
-This maintainer reference records a live integration smoke test, two Firefox captures, and GraphQL operations from myAir for Android 5.6.0.0.740 and 5.7.0.0.744. Live verification on November 25 and December 20, 2026 used one signed-in North American account. Use the [curated GraphQL schema](../scripts/graphql_schema.json) for the integration's current query documents and known field types.
+This maintainer reference records a live integration smoke test, two Firefox captures, and GraphQL operations from myAir for Android 5.6.0.0.740 and 5.7.0.0.744. Live verification on November 25 and December 20, 2026 used a signed-in North American account, and the December 20 myAir Asia checks used a Singapore account ([myAir Asia](#myair-asia)). Use the [curated GraphQL schema](../scripts/graphql_schema.json) for the integration's current query documents and known field types.
 
 ## Regional URLs
 

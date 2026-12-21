@@ -91,7 +91,7 @@ If two usernames produce the same action name, the action refreshes the entry th
 
 `resmed_myair.record_equipment_replacement` takes `entity_id`, a component's equipment replacement sensor or button, and an optional `date`. It records in myAir that the component was replaced on that date, or today if no date is given. A future date is refused.
 
-`resmed_myair.set_replacement_interval` takes `entity_id`, a component's equipment replacement sensor or button, and `days`, a whole number. It sets how many days myAir counts between replacements of the component. The number must be within the range myAir offers for the component, which is 15 or more days for most components and up to 365.
+`resmed_myair.set_replacement_interval` takes `entity_id`, a component's equipment replacement sensor or button, and `days`, a whole number. It sets how many days myAir counts between replacements of the component. The number must be within the range myAir offers for the component: the minimum is 15 to 180 days depending on the component, and the maximum is 365 on the tested account.
 
 Both equipment actions update the component's sensor straight afterwards. They also work while its sensor and button are disabled.
 
@@ -125,7 +125,7 @@ For custom dashboard cards, the CPAP Usage sensor has a `daily_usage_hours` attr
 If myAir tracks replacement dates for your equipment, the integration adds a disabled sensor and a disabled button for each component. Enable the ones you want from the CPAP device page in Home Assistant. If no sensors appear, myAir did not return equipment for your account. This has been checked on one North American account only.
 
 * While none of these sensors or buttons exist, the integration checks for equipment once a day. While at least one is enabled, it updates them about every six hours and at the start of each day. Use `force_poll` to update them right away. If they all exist but are disabled, the integration doesn't request equipment data.
-* When myAir lists a new component, such as one from a new mask, a new disabled sensor and button are added at the next equipment update. A sensor whose component is no longer listed, or has no replacement date, becomes unknown, and its button becomes unavailable.
+* When myAir lists a new component, such as one from a new mask, a new disabled sensor and button are added at the next equipment update. A sensor whose component is no longer listed, or whose myAir data has no remaining days for it, becomes unknown. Its button becomes unavailable when the component is no longer listed, and also while the entry's data is withheld or its last refresh failed.
 * If an equipment update fails, the sensors become unknown and the buttons unavailable, as other sensors do when myAir doesn't return their data. The next update tries again.
 * To record a replacement, press the component's button, which uses today's date, or use `record_equipment_replacement` to give an earlier date. To change how often a component is due, use `set_replacement_interval`. See [Services](#services). The changes appear in the myAir app as well. If myAir refuses a change, Home Assistant shows an error and the sensor keeps its previous value.
 

@@ -293,13 +293,15 @@ async def test_failed_request_makes_equipment_unknown_like_other_sensors(
     equipment_query.reset_mock()
     equipment_query.configure_mock(**failure)
 
-    freezer.move_to("2026-01-20 18:00:00+00:00")
-    await _refresh(hass, entry)
+    # The last successful request was at 10:00, so this failure is inside the six-hour window.
+    freezer.move_to("2026-01-20 10:30:00+00:00")
+    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    assert equipment_query.await_count == 1
     assert _state(hass, _FILTER).state == STATE_UNKNOWN
     assert _state(hass, _FILTER).attributes["due_date"] is None
     assert _state(hass, "ahi").state == "0.6"
 
-    freezer.move_to("2026-01-20 18:05:00+00:00")
+    freezer.move_to("2026-01-20 10:35:00+00:00")
     equipment_query.configure_mock(side_effect=None, return_value=_standard(11))
     await _refresh(hass, entry)
     assert equipment_query.await_count == 2
