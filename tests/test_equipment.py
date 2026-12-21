@@ -345,6 +345,29 @@ async def test_failed_discovery_is_retried_at_the_next_refresh(
     assert equipment_query.await_count == 2
 
 
+async def test_failed_discovery_is_retried_once_a_day(
+    hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
+) -> None:
+    """Stop asking for the day after discovery fails twice, then try again the next day.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        equipment_query (AsyncMock): myAir equipment query double.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    await hass.config.async_set_time_zone("UTC")
+    equipment_query.configure_mock(side_effect=ClientError("offline"))
+    entry = await _load(hass)
+    for _ in range(3):
+        freezer.tick(timedelta(minutes=30))
+        await _refresh(hass, entry)
+    assert equipment_query.await_count == 2
+
+    freezer.move_to("2026-01-21 00:01:00+00:00")
+    await _refresh(hass, entry)
+    assert equipment_query.await_count == 3
+
+
 async def test_changed_equipment_updates_the_matching_sensors(
     hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
 ) -> None:

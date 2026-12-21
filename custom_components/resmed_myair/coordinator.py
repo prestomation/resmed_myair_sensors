@@ -203,6 +203,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         self._equipment: tuple[MyAirEquipmentComponent, ...] = ()
         self._equipment_fetched_at: datetime | None = None
         self._equipment_discovery_date: date | None = None
+        self._equipment_discovery_failed: date | None = None
         self._equipment_forced: bool = False
         self._client_lock = Lock()
         self._serial: str | None = config_entry.unique_id
@@ -398,7 +399,8 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         While any equipment sensor or button is enabled, the data is requested again
         after a few hours, on a new day, at the refresh after a failed request, or by a
         force poll. While none is registered, it is requested once a day so that the
-        entities can be created, and again at the next refresh if that request fails.
+        entities can be created, and once more at the next refresh if that request
+        fails.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
@@ -444,6 +446,11 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             # next refresh requests the equipment again.
             self._equipment = ()
             self._equipment_fetched_at = None
+            if not registered and self._equipment_discovery_failed == today:
+                # Discovery is retried once, so an account whose requests always fail
+                # is not asked at every refresh.
+                self._equipment_discovery_date = today
+            self._equipment_discovery_failed = today
         else:
             self._equipment_fetched_at = now
             self._equipment_discovery_date = today
@@ -467,7 +474,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             recurrence_days (int | None): New number of days between replacements.
 
         Raises:
-            HomeAssistantError: myAir did not accept the update.
+            HomeAssistantError: The update request failed or myAir did not confirm it.
             ServiceValidationError: The component is unknown, the CPAP device is
                 unverified, the entry was unloaded, or the interval is outside the
                 limits myAir offers for the component.
