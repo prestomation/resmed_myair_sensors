@@ -11,7 +11,7 @@ from aiohttp import ClientError
 from aiohttp.http_exceptions import HttpProcessingError
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.const import STATE_UNAVAILABLE, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -369,7 +369,7 @@ async def test_button_records_a_replacement_today(
 async def test_buttons_start_disabled_and_keep_equipment_current_on_their_own(
     hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Create disabled buttons, and keep an enabled button usable after a reload.
+    """Create disabled Configuration buttons, and keep an enabled one usable after a reload.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -382,6 +382,7 @@ async def test_buttons_start_disabled_and_keep_equipment_current_on_their_own(
         registered = registry.async_get(_entity_id(hass, "button", key))
         assert registered is not None
         assert registered.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+        assert registered.entity_category is EntityCategory.CONFIG
     registry.async_update_entity(_entity_id(hass, "button", _FILTER), disabled_by=None)
     await hass.async_block_till_done()
     freezer.tick(timedelta(days=1, seconds=RELOAD_AFTER_UPDATE_DELAY + 1))

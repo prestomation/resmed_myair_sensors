@@ -79,7 +79,7 @@ The four score component sensors are disabled by default. You can enable them in
 ## Buttons
 
 1. CPAP Equipment Replaced
-    * One button for each component that has a CPAP Equipment Replacement Days sensor, named like "CPAP Filter Replaced". Pressing it records in myAir that the component was replaced today. All of these buttons are disabled by default. See [Equipment replacement](#equipment-replacement).
+    * One button for each component that has a CPAP Equipment Replacement Days sensor, named like "CPAP Filter Replaced". Pressing it records in myAir that the component was replaced today. These buttons are in the Configuration section of the CPAP device page, and all of them are disabled by default. See [Equipment replacement](#equipment-replacement).
 
 ## Services
 

@@ -2,7 +2,7 @@
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -78,6 +78,7 @@ async def async_setup_entry(
 class MyAirEquipmentReplacedButton(CoordinatorEntity[MyAirDataUpdateCoordinator], ButtonEntity):
     """Record in myAir that one equipment component was replaced today."""
 
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_entity_registry_enabled_default = False
     _attr_icon = "mdi:autorenew"
 
