@@ -10,7 +10,8 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
 import pytest
 
 from custom_components.resmed_myair.client.graphql import MyAirGraphQLClient
@@ -530,3 +531,24 @@ async def test_failed_force_poll_does_not_skip_the_next_discovery(
     await _refresh(hass, entry)
     assert equipment_query.await_count == 3
     assert _registered(hass, _FILTER) is not None
+
+
+async def test_device_gets_its_area_when_the_button_domain_is_already_loaded(
+    hass: HomeAssistant, equipment_query: AsyncMock
+) -> None:
+    """Create the CPAP device with its suggested area when the button domain is already loaded.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        equipment_query (AsyncMock): myAir equipment query double.
+    """
+    assert await async_setup_component(hass, "button", {})
+    await _load(hass)
+
+    registered = _registered(hass, _FILTER)
+    assert registered is not None and registered.device_id is not None
+    device = dr.async_get(hass).async_get(registered.device_id)
+    assert device is not None and device.area_id is not None
+    area = ar.async_get(hass).async_get_area(device.area_id)
+    assert area is not None
+    assert area.name == "Bedroom"

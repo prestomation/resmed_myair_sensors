@@ -487,6 +487,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
 
         Raises:
             HomeAssistantError: The update request failed or myAir did not confirm it.
+            RuntimeError: A runtime error while the same entry is still loaded.
             ServiceValidationError: The component is unknown, the CPAP device is
                 unverified, the entry was unloaded, or the interval is outside the
                 limits myAir offers for the component.
@@ -518,6 +519,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             except TIMELINE_REQUEST_ERRORS as err:
                 _LOGGER.debug("Equipment update failed: %s", type(err).__name__)
                 request_error = err
+            except RuntimeError:
+                self._require_loaded_entry("equipment_entry_unloaded")
+                raise
         await self.async_force_poll()
         if request_error is not None:
             raise HomeAssistantError(

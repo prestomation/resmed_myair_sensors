@@ -40,6 +40,9 @@ platform conventions, and the [glossary](GLOSSARY.md) defines project terms.
   does not supply, including one from a failed optional request such as a timeline
   or equipment request, is unknown until a later request supplies it. Do not keep an
   earlier value after a failed request or give one entity its own staleness rule.
+  Values derived from saved Sleep Record history, such as the usage averages and the
+  `daily_usage_hours` attribute of CPAP Usage, are the exception: they keep the saved
+  history when a refresh supplies no records or its records request fails.
 - Create a registered entity at setup even when the latest data lacks its value, so
   that it shows unknown rather than being missing. An entity that cannot act, such as
   a button whose component myAir does not list, is unavailable.

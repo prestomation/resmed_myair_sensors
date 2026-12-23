@@ -630,7 +630,7 @@ async def test_interval_action_accepts_whole_numbers_in_any_form(
     await hass.services.async_call(
         DOMAIN,
         "set_replacement_interval",
-        {"entity_id": [_entity_id(hass, "sensor", _FILTER)], "days": days},
+        {"entity_id": [_entity_id(hass, "button", _FILTER)], "days": days},
         blocking=True,
     )
     assert myair.updates[0][1]["componentUpdates"] == [
