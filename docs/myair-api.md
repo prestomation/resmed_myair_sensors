@@ -138,12 +138,23 @@ These operations also returned HTTP 200 without GraphQL errors using the integra
 | Operation | Fields verified in the live response |
 | --- | --- |
 | `GetTrends($startMonth: AWSDate!, $endMonth: AWSDate!)` | `getPatientWrapper.sleepRecords.items` included populated `apneaIndex` and `hypopneaIndex`. The query also selected `min`, `max`, and `median` for `leak`, `inspiratoryPressure`, `respiratoryRate`, `tidalVolume`, and `minuteVentilation`. Those five objects were null in the returned records. |
-| `GetSleepSummary($date: AWSDate!)` | `getPatientWrapper.sleepSummary.totalUsageHours` was populated. `totalTimeAsleepMinutes`, `totalTimeInBedMinutes`, and `sleepSessions` were null on the reference account. Sleep-stage data depends on the account: issue #262 reports populated sessions with `asleepLight`, `asleepDeep`, `asleepRem`, and `awake` samples on another US account. See [sleep summary dates](#sleep-summary-dates) for the date offset. The query selects session start and end, time asleep, duration, and samples with start, end, and sleep stage. It also selects the patient's health-sharing settings. |
+| `GetSleepSummary($date: AWSDate!)` | `getPatientWrapper.sleepSummary.totalUsageHours` was populated. `totalTimeAsleepMinutes`, `totalTimeInBedMinutes`, and `sleepSessions` depend on the account and night. See [sleep stages and time in bed](#sleep-stages-and-time-in-bed), and [sleep summary dates](#sleep-summary-dates) for the date offset. The query selects session start and end, time asleep, duration, and samples with start, end, and sleep stage. It also selects the patient's health-sharing settings. |
 | `GetEquipment` | `resupplyInfo` returned `dueDate` and `totalDays`. The CPAP and mask component lists returned replacement information with `dueDate`, `totalDays`, and `remainingDays`. The query also selects mask cushion type and material, device and mask image URLs, and equipment schedule configuration. |
 
 ### Sleep summary dates
 
 `GetSleepSummary(date: X)` returns the night that `GetPatientSleepRecords` labels `X - 1`. On December 23, 2026, `totalUsageHours` for each of ten consecutive dates matched `totalUsage / 60` from the Sleep Record one day earlier, and none matched the Sleep Record with the same date. Issue #262 reports the same offset. `GetDailyTherapyData` uses the Sleep Record date: its usage matched the same-date Sleep Record on all 52 nights compared.
+
+### Sleep stages and time in bed
+
+ResMed's [2.24 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108341_myair-by-resmed_%202.24_release-notes_glo_eng.pdf) say users can share sleep stage data from Apple Health (iOS) or Health Connect (Android) with myAir. `GetSleepSummary` selects `patient.healthSharingEnabled` alongside the sleep fields.
+
+| Account | `healthSharingEnabled` | Sleep fields |
+| --- | --- | --- |
+| Reference US account, 120 dates requested on December 23, 2026 | `true` | `sleepSessions` was null for every date. For 91 dates, `totalTimeInBedMinutes` was above zero and `totalTimeAsleepMinutes` was 0. Both were null for the other 29. |
+| US account in issue #262 | Not reported | `sleepSessions` was populated, with `asleepLight`, `asleepDeep`, `asleepRem`, and `awake` samples. |
+
+`healthSharingEnabled: true` therefore does not mean that sleep stages are available. The likely explanation is that these fields come from the phone's health data, not the CPAP machine, and stay empty when that data has no sleep stages. This has not been confirmed. A `totalTimeAsleepMinutes` of 0 alongside time in bed appears to mean that no sleep data was supplied, not that the user did not sleep.
 
 ### Query documents
 
