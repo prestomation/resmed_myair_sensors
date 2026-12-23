@@ -100,7 +100,9 @@ The second capture repeated the same GraphQL operations and response fields. The
 
 The Android APK contains the `GetDailyTherapyData` operation. A live request using the integration's existing authentication and configured GraphQL host returned HTTP 200 without GraphQL errors. Passing the same calendar date for both variables returned one day's data for the tested night.
 
-Both dates are inclusive. On December 20, 2026, ranges of 7, 49, and 90 nights on one account each returned every night in a single response, in date order, with the same data for the latest night as a single-date request. The 49-night response was about 80 KB and the 90-night response about 141 KB. Every Sleep Record night in that test had usage, so how a range represents an unused night is unverified.
+Both dates are inclusive. On December 20, 2026, ranges of 7, 49, and 90 nights on one account each returned every night in a single response, in date order, with the same data for the latest night as a single-date request. The 49-night response was about 80 KB and the 90-night response about 141 KB.
+
+A range returns one entry for every calendar date in it, including dates without therapy. On December 23, 2026, a 92-day range returned 92 entries and a 90-day range from early 2025 without any therapy returned 90. An entry without therapy has its `date`, with `ahi`, `totalUsageHours`, `totalSecondsInApnea`, `respiratoryEvents`, and `therapyStatusEvents` all null. A used night without events has empty lists instead. [Issue #262](https://github.com/prestomation/resmed_myair_sensors/issues/262) reports the same for unused nights within a 91-night range on another US account.
 
 ```graphql
 query GetDailyTherapyData($startDate: AWSDate!, $endDate: AWSDate!) {
@@ -125,8 +127,8 @@ query GetDailyTherapyData($startDate: AWSDate!, $endDate: AWSDate!) {
 }
 ```
 
-- `respiratoryEvents` returned per-event start and end timestamps, duration in seconds, and event type. Observed types included `centralApnea`, `hypopnea`, and `obstructiveApnea`.
-- `therapyStatusEvents` returned timestamped `maskOn`, `maskOff`, `therapyStart`, and `therapyStop` events.
+- `respiratoryEvents` returned per-event start and end timestamps, duration in seconds, and event type. Observed types are `centralApnea`, `hypopnea`, `obstructiveApnea`, and `rera` (respiratory effort-related arousal). Issue #262 also reports a generic `apnea` type alongside the specific types on some nights. It did not appear in 90 nights checked on the reference account.
+- `therapyStatusEvents` returned timestamped `maskOn`, `maskOff`, `therapyStart`, `therapyStop`, and `powerOff` events.
 - Both sets used ISO 8601 datetimes with a timezone designator. These are the event types and timestamps requested in [issue #211](https://github.com/prestomation/resmed_myair_sensors/issues/211). Oxygen readings are outside this operation's selection.
 
 ## Additional Android GraphQL operations
@@ -136,8 +138,12 @@ These operations also returned HTTP 200 without GraphQL errors using the integra
 | Operation | Fields verified in the live response |
 | --- | --- |
 | `GetTrends($startMonth: AWSDate!, $endMonth: AWSDate!)` | `getPatientWrapper.sleepRecords.items` included populated `apneaIndex` and `hypopneaIndex`. The query also selected `min`, `max`, and `median` for `leak`, `inspiratoryPressure`, `respiratoryRate`, `tidalVolume`, and `minuteVentilation`. Those five objects were null in the returned records. |
-| `GetSleepSummary($date: AWSDate!)` | `getPatientWrapper.sleepSummary.totalUsageHours` was populated. `totalTimeAsleepMinutes`, `totalTimeInBedMinutes`, and `sleepSessions` were null. The query selects session start and end, time asleep, duration, and samples with start, end, and sleep stage. It also selects the patient's health-sharing settings. |
+| `GetSleepSummary($date: AWSDate!)` | `getPatientWrapper.sleepSummary.totalUsageHours` was populated. `totalTimeAsleepMinutes`, `totalTimeInBedMinutes`, and `sleepSessions` were null on the reference account. Sleep-stage data depends on the account: issue #262 reports populated sessions with `asleepLight`, `asleepDeep`, `asleepRem`, and `awake` samples on another US account. See [sleep summary dates](#sleep-summary-dates) for the date offset. The query selects session start and end, time asleep, duration, and samples with start, end, and sleep stage. It also selects the patient's health-sharing settings. |
 | `GetEquipment` | `resupplyInfo` returned `dueDate` and `totalDays`. The CPAP and mask component lists returned replacement information with `dueDate`, `totalDays`, and `remainingDays`. The query also selects mask cushion type and material, device and mask image URLs, and equipment schedule configuration. |
+
+### Sleep summary dates
+
+`GetSleepSummary(date: X)` returns the night that `GetPatientSleepRecords` labels `X - 1`. On December 23, 2026, `totalUsageHours` for each of ten consecutive dates matched `totalUsage / 60` from the Sleep Record one day earlier, and none matched the Sleep Record with the same date. Issue #262 reports the same offset. `GetDailyTherapyData` uses the Sleep Record date: its usage matched the same-date Sleep Record on all 52 nights compared.
 
 ### Query documents
 
@@ -272,12 +278,24 @@ query GetEquipment {
 | `POST https://rest.prd.hyperdrive.myair.resmed.com/V2/Patient/PatientMessagingApi` | The captured request included `timeZone`. Responses had `result.success` and an empty `entity` object. |
 | `GET https://static.myair-prd.dht.live/v2/masks/mask_assets.json` | Catalog grouped by manufacturer, mask family, and model, with mask codes, names, types, and asset paths. |
 
-The second capture added `SummaryReport`. The decoded PDF contains 30-, 90-, and 365-day summaries, including days used, days with at least four hours of use, average usage, AHI, and mask leak. The response supplies a downloadable report. Its JSON wrapper contains the file and status rather than individual metric fields. Access through the integration's authentication flow has yet to be tested.
+The second capture added `SummaryReport`. The decoded PDF contains 30-, 90-, and 365-day summaries, including days used, days with at least four hours of use, average usage, AHI, and mask leak. The response supplies a downloadable report. Its JSON wrapper contains the file and status rather than individual metric fields.
+
+The integration's OAuth access token can read `SummaryReport`, but the request also needs ResMed's REST API key in `x-api-key`. That key differs from the AppSync key in the integration's region configuration. The web client reads both from the public `https://static.myair-prd.dht.live/v2/metadata.json?platform=Web&locale=en&product=myAir` response, as `instanceInfo.restApiKey` and `instanceInfo.appSyncApiKey`. That URL needs its query parameters but no credentials. These `SummaryReport` results are from December 23, 2026:
+
+| Credentials sent | Response |
+| --- | --- |
+| No token, or an invalid token | HTTP 401 `Unauthorized` |
+| Access token without an API key | HTTP 403 `Forbidden` |
+| Access token with the AppSync key | HTTP 403 `Forbidden` |
+| Access token with the REST key, without the client's `rmd*` headers | HTTP 400 |
+| Access token with the REST key and the `rmd*` headers the [GraphQL client](../custom_components/resmed_myair/client/graphql.py) sends | HTTP 200 with the PDF |
+
+No web session cookie was sent in any of these requests. The test covered one US account.
 
 The captures also included Okta sign-in and an AWS Lambda URL that returned `dev` and `prod` URLs. Neither response supplied therapy records.
 
 ## Discovery limits
 
 - The Nightly Therapy Timeline was visible in the iOS app and did not appear in the web interface for the account tested, even though the web response reported `timelineEnabled: true`. Firefox recorded no timeline request. The iOS connection closed during the proxy's TLS handshake, before an HTTP request was captured. The query above came from the Android APK and was verified independently against the live API. ResMed lists the feature in the [5.5 release notes](https://document.resmed.com/documents/products/data-management/myair/release-note/108376_myair-by-resmed-5.5_release-notes_glo_eng.pdf) alongside myAir web 3.48.
-- The Android operations were verified for one account and region. Availability of detailed trends and sleep-stage data remains unverified.
-- The [schema notes](../scripts/graphql_schema.json) record that `__typename` works and standard GraphQL schema introspection fields return `FieldUndefined`. Additional client requests can reveal more fields and operations. When recording those, retain operation names, URL paths, and response shapes, with credentials, identifiers, and personal therapy values omitted.
+- The Android operations were verified for one account and region. Issue #262 adds observations from a second US account. The detailed trend objects were null on both accounts, so when they are populated is unknown.
+- The [schema notes](../scripts/graphql_schema.json) record that `__typename` works and standard GraphQL schema introspection fields return `FieldUndefined`. Selected directly on `getPatientWrapper`, `coachingHistory` (type `PaginatedCoachingHistory`) and `sleepLibrary` (type `SleepLibrary`) exist, while `journeys`, `dashboardCards`, `consentRecords`, `equipment`, `timeline`, `streaks`, and `dawn` return `FieldUndefined`. Additional client requests can reveal more fields and operations. When recording those, retain operation names, URL paths, and response shapes, with credentials, identifiers, and personal therapy values omitted.
