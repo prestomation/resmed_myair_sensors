@@ -292,6 +292,15 @@ The integration's OAuth access token can read `SummaryReport`, but the request a
 
 No web session cookie was sent in any of these requests. The test covered one US account.
 
+The same public metadata describes the report's availability by country and region. These values were read on December 23, 2026, with the `product` parameter and `RMD*` headers set for each product (`myAir`, `myAir APAC`, and `myAir EU`):
+
+- `countries[].allowDownloadSummaryReport` was true for every listed country. That includes the countries whose `supportedClientPlatforms` are only iOS and Android: Hong Kong, India, Luxembourg, Malaysia, the Philippines, Singapore, and South Korea. App-only countries appeared only when the request's platform was `Android`, not `Web`.
+- Requests for the `Web`, `Android`, and `iOS` platforms returned the same `restUrl` and `restApiKey`.
+- The metadata host determines the region. `https://static.myair-prd.dht.live` and `https://assets.prd.hyperdrive.myair.resmed.com` returned `https://rest.prd.hyperdrive.myair.resmed.com` for all three products. `https://assets.hyperdrive.resmed.eu` returned `https://rest.hyperdrive.resmed.eu` with a different REST key.
+- `GET https://rest.hyperdrive.resmed.eu/V1/Patient/SummaryReport` without a token returned HTTP 401.
+
+These settings suggest that the report is not limited to countries with web access. Downloading it with an account from an app-only country or from Europe remains untested.
+
 The captures also included Okta sign-in and an AWS Lambda URL that returned `dev` and `prod` URLs. Neither response supplied therapy records.
 
 ## Discovery limits
