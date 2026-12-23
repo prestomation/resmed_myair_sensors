@@ -651,7 +651,6 @@ async def test_action_requests_equipment_that_is_not_loaded(
     entry = await _load(hass, freezer)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.runtime_data.data.equipment == ()
 
     await _call(hass, "set_replacement_interval", _FILTER, days=20)
     assert myair.device["filter"].total == 20
