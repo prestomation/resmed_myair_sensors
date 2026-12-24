@@ -1,6 +1,6 @@
 """Test recording equipment replacements and intervals through Home Assistant."""
 
-from asyncio import CancelledError, Event, sleep
+from asyncio import CancelledError, Event, Task, sleep
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -299,6 +299,29 @@ def _sensor(hass: HomeAssistant, key: str) -> tuple[str, Any]:
     state = hass.states.get(_entity_id(hass, "sensor", key))
     assert state is not None
     return state.state, state.attributes["total_days"]
+
+
+async def _start_unload(
+    hass: HomeAssistant, entry: MockConfigEntry, *, reload: bool = False
+) -> Task[bool]:
+    """Start unloading an entry, which waits for the entry's running equipment update.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        entry (MockConfigEntry): Loaded entry.
+        reload (bool): Whether to set the entry up again afterwards.
+
+    Returns:
+        Task[bool]: The unload or reload, which has begun.
+    """
+    began = Event()
+    entry.async_on_state_change(began.set)
+    manager = hass.config_entries
+    unload = hass.async_create_task(
+        manager.async_reload(entry.entry_id) if reload else manager.async_unload(entry.entry_id)
+    )
+    await began.wait()
+    return unload
 
 
 async def _call(hass: HomeAssistant, action: str, key: str, **data: Any) -> None:
@@ -765,7 +788,7 @@ async def test_update_is_not_sent_when_the_entry_unloads_during_the_equipment_lo
         *,
         variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Hold the equipment lookup until the entry has been unloaded.
+        """Hold the equipment lookup until the entry has started to unload.
 
         Args:
             operation_name (str): GraphQL operation name.
@@ -784,12 +807,11 @@ async def test_update_is_not_sent_when_the_entry_unloads_during_the_equipment_lo
     with patch.object(MyAirGraphQLClient, "query", side_effect=pause_lookup):
         action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
         await looking_up.wait()
-        try:
-            assert await hass.config_entries.async_unload(entry.entry_id)
-        finally:
-            finish_lookup.set()
+        unload = await _start_unload(hass, entry)
+        finish_lookup.set()
         with pytest.raises(ServiceValidationError) as err:
             await action
+        assert await unload
 
     assert err.value.translation_key == "equipment_entry_unloaded"
     assert myair.updates == []
@@ -809,7 +831,7 @@ async def test_update_is_not_sent_once_the_entry_starts_unloading(
     signing_in, finish_sign_in = Event(), Event()
 
     async def pause_sign_in(*_args: object, **_kwargs: object) -> str:
-        """Hold the action's sign-in until the entry has been unloaded.
+        """Hold the action's sign-in until the entry has started to unload.
 
         Args:
             *_args (object): Positional arguments of the sign-in.
@@ -825,12 +847,11 @@ async def test_update_is_not_sent_once_the_entry_starts_unloading(
     with patch.object(RESTClient, "connect", side_effect=pause_sign_in):
         action = hass.async_create_task(_call(hass, "record_equipment_replacement", _FILTER))
         await signing_in.wait()
-        try:
-            assert await hass.config_entries.async_unload(entry.entry_id)
-        finally:
-            finish_sign_in.set()
+        unload = await _start_unload(hass, entry)
+        finish_sign_in.set()
         with pytest.raises(ServiceValidationError) as err:
             await action
+        assert await unload
 
     assert err.value.translation_key == "equipment_entry_unloaded"
     assert myair.updates == []
@@ -857,7 +878,7 @@ async def test_update_is_not_resent_with_a_forced_sign_in_once_the_entry_unloads
         *,
         variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Hold myAir's reply to the update until the entry has been unloaded.
+        """Hold myAir's reply to the update until the entry has started to unload.
 
         Args:
             operation_name (str): GraphQL operation name.
@@ -879,12 +900,11 @@ async def test_update_is_not_resent_with_a_forced_sign_in_once_the_entry_unloads
     ):
         action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
         await updating.wait()
-        try:
-            assert await hass.config_entries.async_unload(entry.entry_id)
-        finally:
-            finish_update.set()
+        unload = await _start_unload(hass, entry)
+        finish_update.set()
         with pytest.raises(ServiceValidationError) as err:
             await action
+        assert await unload
 
     assert err.value.translation_key == "equipment_entry_unloaded"
     assert len(myair.updates) == 1
@@ -896,10 +916,10 @@ async def test_update_is_not_resent_with_a_forced_sign_in_once_the_entry_unloads
     ["UpdateFgComponents", "GetEquipment"],
     ids=["during-update", "during-follow-up-refresh"],
 )
-async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refresh(
+async def test_cancelled_update_still_finishes_and_keeps_the_button_working(
     hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory, held_operation: str
 ) -> None:
-    """Show myAir's schedule at the next ordinary refresh after the call was cancelled.
+    """Finish an update whose call was cancelled, so that the next press still works.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -907,7 +927,7 @@ async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refr
         freezer (FrozenDateTimeFactory): Clock.
         held_operation (str): myAir request that is waiting when the call is cancelled.
     """
-    entry = await _load(hass, freezer, ("sensor", _FILTER))
+    await _load(hass, freezer, ("sensor", _FILTER), ("button", _FILTER))
     applied, reply = Event(), Event()
 
     async def hold_reply(
@@ -941,11 +961,103 @@ async def test_update_cancelled_after_myair_applies_it_is_shown_at_the_next_refr
         action.cancel()
         with pytest.raises(CancelledError):
             await action
+        reply.set()
+        await hass.async_block_till_done()
 
-    assert myair.device["filter"].total == 20
-    # An ordinary refresh, not a force poll, must request the equipment again.
+    assert _sensor(hass, _FILTER) == ("10", 20)
+    # Home Assistant skips a press without an error while the button is unavailable.
+    await hass.services.async_call(
+        "button", "press", {"entity_id": _entity_id(hass, "button", _FILTER)}, blocking=True
+    )
+    assert myair.device["filter"].replaced == _TODAY
+
+
+async def test_cancelled_force_poll_requests_equipment_at_the_next_refresh(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Request equipment at the next ordinary refresh after a force poll was cancelled.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer, ("sensor", _FILTER))
+    myair.device["filter"].total = 20
+    looking_up = Event()
+
+    async def never_answer(*_args: object, **_kwargs: object) -> None:
+        """Wait until the request is cancelled.
+
+        Args:
+            *_args (object): Positional arguments of the query.
+            **_kwargs (object): Keyword arguments of the query.
+        """
+        looking_up.set()
+        await Event().wait()
+
+    with patch.object(MyAirGraphQLClient, "query", side_effect=never_answer):
+        poll = hass.async_create_task(
+            hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+        )
+        await looking_up.wait()
+        poll.cancel()
+        with pytest.raises(CancelledError):
+            await poll
+
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
+    assert _sensor(hass, _FILTER) == ("10", 20)
+
+
+async def test_reload_waits_for_an_update_and_shows_its_result(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Show an update that myAir applies while the entry reloads.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    entry = await _load(hass, freezer, ("sensor", _FILTER))
+    sent, apply = Event(), Event()
+
+    async def hold_update(
+        operation_name: str,
+        query: str,
+        initial: bool = False,
+        *,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Hold the update before the simulated myAir applies it.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            query (str): GraphQL document.
+            initial (bool): Whether the request is part of setup.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+        """
+        if operation_name == "UpdateFgComponents":
+            sent.set()
+            await apply.wait()
+        return await myair.query(operation_name, query, initial, variables=variables)
+
+    with patch.object(MyAirGraphQLClient, "query", side_effect=hold_update):
+        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+        await sent.wait()
+        reload = await _start_unload(hass, entry, reload=True)
+        # Without the wait, the reload would finish here and read the old schedule.
+        for _ in range(50):
+            await sleep(0)
+        apply.set()
+        await action
+        assert await reload
+        await hass.async_block_till_done()
+
     assert _sensor(hass, _FILTER) == ("10", 20)
 
 

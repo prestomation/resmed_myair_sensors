@@ -1,6 +1,6 @@
 """Device coordinator for resmed_myair."""
 
-from asyncio import CancelledError, Lock, timeout
+from asyncio import CancelledError, Lock, shield, timeout
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -419,8 +419,8 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
                 self._equipment = await self.myair_client.get_equipment(serial)
         except CancelledError:
-            # A refresh cancelled while it waits on myAir, such as the one after an
-            # update whose action was stopped, leaves its forced request to the next one.
+            # A refresh cancelled while it waits on myAir, such as a force poll whose
+            # script was stopped, leaves its forced request to the next one.
             self._equipment_forced = self._equipment_forced or forced
             raise
         except MYAIR_REQUEST_ERRORS as err:
@@ -451,6 +451,27 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         recurrence_days: int | None = None,
     ) -> None:
         """Record a replacement or a new interval in myAir, then refresh the equipment.
+
+        Once started, the update and refresh finish even if the calling action is
+        cancelled, because a cancelled refresh would leave the buttons unusable until the
+        next one. As a task of the entry, the update also delays a reload, which would
+        otherwise read the equipment before myAir applies the update.
+
+        Args:
+            key (str): Key of the equipment component.
+            replaced_date (date | None): Date the component was replaced.
+            recurrence_days (int | None): New number of days between replacements.
+        """
+        await shield(
+            self.config_entry.async_create_task(
+                self.hass, self._async_update_and_refresh(key, replaced_date, recurrence_days)
+            )
+        )
+
+    async def _async_update_and_refresh(
+        self, key: str, replaced_date: date | None, recurrence_days: int | None
+    ) -> None:
+        """Send an equipment update to myAir, then refresh the equipment.
 
         The equipment is refreshed even when the update fails, because myAir may
         have applied an update whose answer was lost.
