@@ -89,8 +89,8 @@ def _standard(days: int = 12) -> dict[str, Any]:
         dict[str, Any]: GraphQL response.
     """
     return _payload(
-        [_component("AIR_FILTER", "Air Filter", days)],
-        _mask("M1", "AirFit F20", _component("CUSHION", "Cushion", 3)),
+        [_component("AIR_FILTER", "Air filter", days)],
+        _mask("M1", "AirFit F20 for Her", _component("CUSHION", "QuietAir cushion", 3)),
     )
 
 
@@ -229,7 +229,9 @@ async def test_sensors_start_disabled_and_stop_requests_until_one_is_enabled(
     assert state.attributes["unit_of_measurement"] == "d"
     assert state.attributes["due_date"] == "2026-02-01"
     assert state.attributes["total_days"] == 90
-    assert _state(hass, _CUSHION).name == "CPAP AirFit F20 Cushion Replacement Days"
+    assert _state(hass, _CUSHION).name == (
+        "CPAP AirFit F20 for Her QuietAir Cushion Replacement Days"
+    )
 
 
 async def test_enabled_sensor_reuses_the_response_within_the_day(

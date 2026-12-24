@@ -68,7 +68,7 @@ If the integration doesn't work with your country's myAir account, please [open 
 1. CPAP myAir Events per Hour Score (up to 5 points)
 1. CPAP myAir Mask On/Off Score (up to 5 points)
 1. CPAP Equipment Replacement Days
-    * One sensor for each CPAP device and mask component that myAir lists, such as a cushion or filter. Each is named after the component in myAir, with the mask name for mask components. The value is the number of days left before the component is due for replacement in myAir, with `due_date` and `total_days` as attributes. All of these sensors are disabled by default. See [Equipment replacement](#equipment-replacement).
+    * One sensor for each CPAP device and mask component that myAir lists, such as a cushion or filter. Each is named after the component in myAir, in title case, with the mask name for mask components. The value is the number of days left before the component is due for replacement in myAir, with `due_date` and `total_days` as attributes. All of these sensors are disabled by default. See [Equipment replacement](#equipment-replacement).
 1. CPAP Sleep Data Last Collected
     * The CPAP device’s last sleep data report time, as shown in myAir.
 1. Most Recent Sleep Date

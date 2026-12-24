@@ -347,7 +347,8 @@ class MyAirEquipmentComponent:
         key (str): Sensor key built from myAir's component type, plus the mask code
             for a mask component. It contains no underscores and does not depend on
             display names or list order.
-        name (str): Display name from myAir, including the mask name for a mask component.
+        name (str): Display name from myAir in title case, including the mask name for a
+            mask component.
         remaining_days (int | None): Days left before myAir's replacement due date.
         due_date (date | None): Date myAir says the component is due for replacement.
         total_days (int | None): Length of the replacement schedule in days.
@@ -459,7 +460,11 @@ def _equipment_components(
         ):
             continue
         name = _to_optional_str(raw.get("localizedName")) or component_type
-        if mask_name and mask_name not in name:
+        needs_mask_name = mask_name is not None and mask_name not in name
+        # myAir returns names such as "Humidifier tub". Raise only the first letters, so
+        # that acronyms and product names keep their capitals.
+        name = " ".join(word[:1].upper() + word[1:] for word in name.split())
+        if needs_mask_name:
             name = f"{mask_name} {name}"
         replacement = raw.get("replacementInfo")
         if not isinstance(replacement, Mapping):
