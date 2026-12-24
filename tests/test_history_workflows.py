@@ -53,7 +53,14 @@ _TIME_IN_APNEA_STAT = "resmed_myair:sn123_cpap_time_in_apnea"
 _OBSTRUCTIVE_STAT = "resmed_myair:sn123_cpap_obstructive_apneas"
 _CENTRAL_STAT = "resmed_myair:sn123_cpap_central_apneas"
 _HYPOPNEA_STAT = "resmed_myair:sn123_cpap_hypopneas"
-_TIMELINE_STATS = {_TIME_IN_APNEA_STAT, _OBSTRUCTIVE_STAT, _CENTRAL_STAT, _HYPOPNEA_STAT}
+_RERA_STAT = "resmed_myair:sn123_cpap_reras"
+_TIMELINE_STATS = {
+    _TIME_IN_APNEA_STAT,
+    _OBSTRUCTIVE_STAT,
+    _CENTRAL_STAT,
+    _HYPOPNEA_STAT,
+    _RERA_STAT,
+}
 
 
 @pytest.fixture
@@ -383,13 +390,13 @@ async def test_enabled_timeline_sensor_imports_apnea_time_and_event_counts(
         statistics = await _imported_statistics(hass)
         return {key: statistics[key]["2026-03-03"] for key in _TIMELINE_STATS}
 
-    events = ["obstructiveApnea"] * 3 + ["centralApnea"] * 2 + ["hypopnea"]
+    events = ["obstructiveApnea"] * 3 + ["centralApnea"] * 2 + ["hypopnea"] + ["rera"] * 4
     timeline_query.return_value = (_timeline(41, events),)
     entry = _entry(hass)
     entity_id = _enable_time_in_apnea(hass, entry)
     await _setup(hass, entry)
 
-    counts = {_OBSTRUCTIVE_STAT: 3.0, _CENTRAL_STAT: 2.0, _HYPOPNEA_STAT: 1.0}
+    counts = {_OBSTRUCTIVE_STAT: 3.0, _CENTRAL_STAT: 2.0, _HYPOPNEA_STAT: 1.0, _RERA_STAT: 4.0}
     assert await imported() == {_TIME_IN_APNEA_STAT: 41.0, **counts}
     state = hass.states.get(entity_id)
     assert state is not None

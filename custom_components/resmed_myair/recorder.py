@@ -132,6 +132,7 @@ _EVENT_COUNT_NAMES: Mapping[str, str] = {
     "obstructiveApnea": "CPAP Obstructive Apneas",
     "centralApnea": "CPAP Central Apneas",
     "hypopnea": "CPAP Hypopneas",
+    "rera": "CPAP RERAs",
 }
 
 # Nightly statistics that need a Nightly Therapy Timeline. They are kept apart from
