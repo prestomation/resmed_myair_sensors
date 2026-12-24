@@ -140,7 +140,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         raw_date = call.data.get("date")
         replaced_date: date | None = None
         # An unknown field, such as a misspelled date, must not silently record today.
-        if raw_date is None and call.data.keys() <= {ATTR_ENTITY_ID, "date"}:
+        if call.data.keys() <= {ATTR_ENTITY_ID}:
             replaced_date = today
         elif isinstance(raw_date, str):
             replaced_date = parse_date(raw_date)
