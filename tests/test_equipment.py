@@ -327,36 +327,10 @@ async def test_failed_request_makes_equipment_unknown_like_other_sensors(
     assert _state(hass, _FILTER).state == "10"
 
 
-async def test_failed_discovery_is_retried_at_the_next_refresh(
-    hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
-) -> None:
-    """Request the equipment again at the next refresh when discovery fails.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        equipment_query (AsyncMock): myAir equipment query double.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    equipment_query.configure_mock(side_effect=ClientError("offline"))
-    entry = await _load(hass)
-    assert _registered(hass, _FILTER) is None
-
-    equipment_query.configure_mock(side_effect=None, return_value=_standard())
-    freezer.tick(timedelta(minutes=30))
-    await _refresh(hass, entry)
-    assert equipment_query.await_count == 2
-    assert _registered(hass, _FILTER) is not None
-
-    # Once discovery succeeds, it is not repeated the same day.
-    freezer.tick(timedelta(minutes=30))
-    await _refresh(hass, entry)
-    assert equipment_query.await_count == 2
-
-
 async def test_failed_discovery_is_retried_once_a_day(
     hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Stop asking for the day after discovery fails twice unless forced, then try again the next day.
+    """Stop asking for the day after discovery fails unless forced, then try again the next day.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -369,14 +343,16 @@ async def test_failed_discovery_is_retried_once_a_day(
     for _ in range(3):
         freezer.tick(timedelta(minutes=30))
         await _refresh(hass, entry)
-    assert equipment_query.await_count == 2
+    assert equipment_query.await_count == 1
 
     await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
-    assert equipment_query.await_count == 3
+    assert equipment_query.await_count == 2
 
     freezer.move_to("2026-01-21 00:01:00+00:00")
+    equipment_query.configure_mock(side_effect=None, return_value=_standard())
     await _refresh(hass, entry)
-    assert equipment_query.await_count == 4
+    assert equipment_query.await_count == 3
+    assert _registered(hass, _FILTER) is not None
 
 
 async def test_changed_equipment_updates_the_matching_sensors(
@@ -447,22 +423,6 @@ async def test_account_without_equipment_is_checked_once_a_day(
     assert _registered(hass, _FILTER) is not None
 
 
-async def test_malformed_device_list_is_retried_at_the_next_refresh(
-    hass: HomeAssistant, equipment_query: AsyncMock
-) -> None:
-    """Retry discovery when myAir sends a device list that is not a list.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        equipment_query (AsyncMock): myAir equipment query double.
-    """
-    equipment_query.return_value = {"data": {"getPatientWrapper": {"fgDevices": {}, "masks": []}}}
-    entry = await _load(hass)
-    equipment_query.return_value = _standard()
-    await _refresh(hass, entry)
-    assert _registered(hass, _FILTER) is not None
-
-
 @pytest.mark.parametrize("code", [None, ""], ids=["null", "empty"])
 async def test_mask_without_a_code_adds_no_equipment(
     hass: HomeAssistant,
@@ -490,31 +450,6 @@ async def test_mask_without_a_code_adds_no_equipment(
         if "equipment" in item.unique_id
     }
     assert equipment == {f"{DOMAIN}_{_SERIAL}_{_FILTER}"}
-
-
-async def test_failed_force_poll_does_not_skip_the_next_discovery(
-    hass: HomeAssistant, equipment_query: AsyncMock, freezer: FrozenDateTimeFactory
-) -> None:
-    """Discover equipment again at the next refresh after a failed force poll on a day with no equipment.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        equipment_query (AsyncMock): myAir equipment query double.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    equipment_query.return_value = _payload([])
-    entry = await _load(hass)
-    assert equipment_query.await_count == 1
-
-    equipment_query.configure_mock(side_effect=ClientError("offline"))
-    await hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
-    assert equipment_query.await_count == 2
-
-    equipment_query.configure_mock(side_effect=None, return_value=_standard())
-    freezer.tick(timedelta(minutes=30))
-    await _refresh(hass, entry)
-    assert equipment_query.await_count == 3
-    assert _registered(hass, _FILTER) is not None
 
 
 async def test_device_gets_its_area_when_the_button_domain_is_already_loaded(

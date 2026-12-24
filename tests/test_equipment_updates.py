@@ -1,10 +1,8 @@
 """Test recording equipment replacements and intervals through Home Assistant."""
 
-from asyncio import CancelledError, Event, Task, sleep
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from gc import collect
 from typing import Any
 from unittest.mock import patch
 
@@ -17,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 import pytest
+import voluptuous as vol
 
 from custom_components.resmed_myair.client.graphql import MyAirGraphQLClient
 from custom_components.resmed_myair.client.myair_client import StaleSessionError
@@ -43,28 +42,6 @@ class _Component:
 
 
 @dataclass
-class _Hold:
-    """Pause in the simulated myAir's answer to one request.
-
-    Attributes:
-        operation (str): GraphQL operation name.
-        applied (bool): Whether myAir handles the request before the pause.
-        reached (Event): Set once the request is waiting.
-        release (Event): Lets the request continue.
-    """
-
-    operation: str
-    applied: bool
-    reached: Event = field(default_factory=Event)
-    release: Event = field(default_factory=Event)
-
-    async def wait(self) -> None:
-        """Wait until the test lets the request continue."""
-        self.reached.set()
-        await self.release.wait()
-
-
-@dataclass
 class _FakeMyAir:
     """Simulated myAir GraphQL API that applies equipment updates.
 
@@ -72,15 +49,12 @@ class _FakeMyAir:
         device (dict[str, _Component]): CPAP device components by type.
         cushion (_Component): The mask's cushion.
         listed (bool): Whether myAir lists the equipment.
-        manufacturer (str | None): Manufacturer myAir gives for the mask, or None
-            when it gives none.
         failures (list[Exception | dict[str, Any]]): Errors to raise, or responses to
             return, for the next update requests.
         lookup_failures (list[Exception]): Errors to raise for the next equipment
             requests.
         updates (list[tuple[str, dict[str, Any]]]): Update requests received.
         forced_sign_ins (int): Sign-ins that bypassed the cached session.
-        held (_Hold | None): Pause for the next request it names.
     """
 
     device: dict[str, _Component] = field(
@@ -91,25 +65,10 @@ class _FakeMyAir:
     )
     cushion: _Component = field(default_factory=lambda: _Component(date(2026, 1, 10), 30))
     listed: bool = True
-    manufacturer: str | None = "Maker"
     failures: list[Exception | dict[str, Any]] = field(default_factory=list)
     lookup_failures: list[Exception] = field(default_factory=list)
     updates: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     forced_sign_ins: int = 0
-    held: _Hold | None = None
-
-    def hold(self, operation: str, *, applied: bool = False) -> _Hold:
-        """Pause the next request for an operation.
-
-        Args:
-            operation (str): GraphQL operation name.
-            applied (bool): Whether myAir handles the request before the pause.
-
-        Returns:
-            _Hold: The pause.
-        """
-        self.held = _Hold(operation, applied)
-        return self.held
 
     async def connect(self, _initial: bool = False, *, force: bool = False) -> str:
         """Sign in.
@@ -162,7 +121,7 @@ class _FakeMyAir:
             }
         ]
         mask = {
-            "maskManufacturerName": self.manufacturer,
+            "maskManufacturerName": "Maker",
             "maskCode": "M1",
             "localizedName": "Mask One",
             "cushionType": "fullFace",
@@ -208,7 +167,7 @@ class _FakeMyAir:
         *,
         variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Answer a GraphQL operation like myAir, pausing if the test holds it.
+        """Answer a GraphQL operation like myAir.
 
         Args:
             operation_name (str): GraphQL operation name.
@@ -219,15 +178,7 @@ class _FakeMyAir:
         Returns:
             dict[str, Any]: GraphQL response.
         """
-        hold = None
-        if self.held and self.held.operation == operation_name:
-            hold, self.held = self.held, None
-        if hold and not hold.applied:
-            await hold.wait()
-        response = self._answer(operation_name, variables)
-        if hold and hold.applied:
-            await hold.wait()
-        return response
+        return self._answer(operation_name, variables)
 
     def _answer(self, operation_name: str, variables: Mapping[str, Any] | None) -> dict[str, Any]:
         """Apply an operation and build its response.
@@ -362,29 +313,6 @@ def _sensor(hass: HomeAssistant, key: str) -> tuple[str, Any]:
     state = hass.states.get(_entity_id(hass, "sensor", key))
     assert state is not None
     return state.state, state.attributes["total_days"]
-
-
-async def _start_unload(
-    hass: HomeAssistant, entry: MockConfigEntry, *, reload: bool = False
-) -> Task[bool]:
-    """Start unloading an entry, which waits for the entry's running equipment update.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        entry (MockConfigEntry): Loaded entry.
-        reload (bool): Whether to set the entry up again afterwards.
-
-    Returns:
-        Task[bool]: The unload or reload, which has begun.
-    """
-    began = Event()
-    entry.async_on_state_change(began.set)
-    manager = hass.config_entries
-    unload = hass.async_create_task(
-        manager.async_reload(entry.entry_id) if reload else manager.async_unload(entry.entry_id)
-    )
-    await began.wait()
-    return unload
 
 
 async def _call(hass: HomeAssistant, action: str, key: str, **data: Any) -> None:
@@ -531,16 +459,10 @@ async def test_replacement_action_records_the_given_date(
     ("action", "key", "data", "translation_key"),
     [
         ("record_equipment_replacement", _FILTER, {"date": "2026-01-21"}, "equipment_future_date"),
-        ("record_equipment_replacement", _FILTER, {"date": "15/01/2026"}, "equipment_invalid_date"),
-        ("record_equipment_replacement", _FILTER, {"date": None}, "equipment_invalid_date"),
-        ("record_equipment_replacement", _FILTER, {"day": "2026-01-15"}, "equipment_invalid_date"),
         ("set_replacement_interval", _FILTER, {"days": 14}, "equipment_interval_out_of_range"),
         ("set_replacement_interval", _FILTER, {"days": 366}, "equipment_interval_out_of_range"),
         ("set_replacement_interval", _CUSHION, {"days": 29}, "equipment_interval_out_of_range"),
-        ("set_replacement_interval", _FILTER, {"days": 0}, "equipment_invalid_days"),
-        ("set_replacement_interval", _FILTER, {"days": 20.5}, "equipment_invalid_days"),
-        ("set_replacement_interval", _FILTER, {"days": "²"}, "equipment_invalid_days"),
-        ("set_replacement_interval", _FILTER, {}, "equipment_invalid_days"),
+        ("set_replacement_interval", _FILTER, {"days": 0}, "equipment_interval_out_of_range"),
     ],
 )
 async def test_invalid_requests_are_rejected_before_myair(
@@ -570,6 +492,24 @@ async def test_invalid_requests_are_rejected_before_myair(
     assert myair.updates == []
 
 
+@pytest.mark.parametrize("data", [{"date": "15/01/2026"}, {"day": "2026-01-15"}])
+async def test_replacement_action_does_not_record_today_for_a_bad_date(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory, data: dict[str, Any]
+) -> None:
+    """Refuse an unreadable date or a misspelled field instead of recording today.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        data (dict[str, Any]): Action fields.
+    """
+    await _load(hass, freezer)
+    with pytest.raises(vol.Invalid):
+        await _call(hass, "record_equipment_replacement", _FILTER, **data)
+    assert myair.updates == []
+
+
 @pytest.mark.parametrize(
     ("key", "days", "operation"),
     [
@@ -596,7 +536,13 @@ async def test_interval_action_sets_the_days_between_replacements(
         operation (str): Mutation myAir expects for the component.
     """
     await _load(hass, freezer, ("sensor", key))
-    await _call(hass, "set_replacement_interval", key, days=days)
+    # Home Assistant passes an entity given as a target in a list.
+    await hass.services.async_call(
+        DOMAIN,
+        "set_replacement_interval",
+        {"entity_id": [_entity_id(hass, "button", key)], "days": days},
+        blocking=True,
+    )
 
     assert [(name, update["componentUpdates"]) for name, update in myair.updates] == [
         (operation, [{"componentType": key.rpartition("-")[2], "recurrenceDays": days}])
@@ -699,30 +645,6 @@ async def test_actions_reject_entities_that_are_not_equipment(
     assert myair.updates == []
 
 
-@pytest.mark.parametrize("days", ["20", 20.0])
-async def test_interval_action_accepts_whole_numbers_in_any_form(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory, days: str | float
-) -> None:
-    """Accept a whole number given as text or a float, with the entity given as a list.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-        days (str | float): Day count as a script or the UI may send it.
-    """
-    await _load(hass, freezer)
-    await hass.services.async_call(
-        DOMAIN,
-        "set_replacement_interval",
-        {"entity_id": [_entity_id(hass, "button", _FILTER)], "days": days},
-        blocking=True,
-    )
-    assert myair.updates[0][1]["componentUpdates"] == [
-        {"componentType": "filter", "recurrenceDays": 20}
-    ]
-
-
 async def test_action_refuses_a_component_myair_does_not_list(
     hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -742,30 +664,6 @@ async def test_action_refuses_a_component_myair_does_not_list(
     with pytest.raises(ServiceValidationError) as err:
         await _call(hass, "set_replacement_interval", _FILTER, days=20)
     assert err.value.translation_key == "equipment_unknown_component"
-    assert myair.updates == []
-
-
-async def test_mask_without_a_manufacturer_stays_readable_but_is_not_updated(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
-) -> None:
-    """Keep a mask component's value, but refuse updates when myAir gives no manufacturer.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    myair.manufacturer = None
-    await _load(hass, freezer, ("sensor", _CUSHION), ("button", _CUSHION))
-
-    assert _sensor(hass, _CUSHION) == ("20", 30)
-    button = hass.states.get(_entity_id(hass, "button", _CUSHION))
-    assert button is not None
-    assert button.state == STATE_UNAVAILABLE
-
-    with pytest.raises(ServiceValidationError) as err:
-        await _call(hass, "set_replacement_interval", _CUSHION, days=40)
-    assert err.value.translation_key == "equipment_missing_manufacturer"
     assert myair.updates == []
 
 
@@ -841,205 +739,6 @@ async def test_equipment_lookup_is_retried_after_myair_rejects_the_session(
     assert myair.forced_sign_ins == 1
     assert len(myair.updates) == 1
     assert myair.device["filter"].total == 20
-
-
-@pytest.mark.parametrize(
-    ("held_operation", "updates"),
-    [("GetEquipment", 0), ("UpdateFgComponents", 1)],
-    ids=["during-lookup", "before-a-stale-session-reply"],
-)
-async def test_nothing_more_is_sent_once_the_entry_starts_unloading(
-    hass: HomeAssistant,
-    myair: _FakeMyAir,
-    freezer: FrozenDateTimeFactory,
-    held_operation: str,
-    updates: int,
-) -> None:
-    """Refuse an update that is still waiting on myAir when the entry starts to unload.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-        held_operation (str): Request that is waiting when the unload starts.
-        updates (int): Updates myAir receives, all of them before the unload.
-    """
-    entry = await _load(hass, freezer)
-    if held_operation == "GetEquipment":
-        # With every equipment entity disabled, a reload leaves the action to look it up.
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        await hass.async_block_till_done()
-    myair.failures.append(StaleSessionError("unauthorized"))
-    hold = myair.hold(held_operation)
-
-    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-    await hold.reached.wait()
-    unload = await _start_unload(hass, entry)
-    hold.release.set()
-    with pytest.raises(ServiceValidationError) as err:
-        await action
-    assert await unload
-
-    assert err.value.translation_key == "equipment_entry_unloaded"
-    assert len(myair.updates) == updates
-    assert myair.forced_sign_ins == 0
-
-
-@pytest.mark.parametrize(
-    "held_operation",
-    ["UpdateFgComponents", "GetEquipment"],
-    ids=["during-update", "during-follow-up-refresh"],
-)
-async def test_cancelled_update_still_finishes_and_keeps_the_button_working(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory, held_operation: str
-) -> None:
-    """Finish an update whose call was cancelled, so that the next press still works.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-        held_operation (str): myAir request that is waiting when the call is cancelled.
-    """
-    await _load(hass, freezer, ("sensor", _FILTER), ("button", _FILTER))
-    hold = myair.hold(held_operation, applied=True)
-
-    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-    await hold.reached.wait()
-    # Home Assistant cancels the call, such as when a script stops, before the reply.
-    action.cancel()
-    with pytest.raises(CancelledError):
-        await action
-    hold.release.set()
-    await hass.async_block_till_done()
-
-    assert _sensor(hass, _FILTER) == ("10", 20)
-    # Home Assistant skips a press without an error while the button is unavailable.
-    await hass.services.async_call(
-        "button", "press", {"entity_id": _entity_id(hass, "button", _FILTER)}, blocking=True
-    )
-    assert myair.device["filter"].replaced == _TODAY
-
-
-async def test_cancelled_update_that_fails_logs_no_lost_error(
-    hass: HomeAssistant,
-    myair: _FakeMyAir,
-    freezer: FrozenDateTimeFactory,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Keep an ordinary myAir failure out of the error log after the call was cancelled.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-        caplog (pytest.LogCaptureFixture): Captured log.
-    """
-    await _load(hass, freezer, ("sensor", _FILTER))
-    myair.failures.append(HttpProcessingError(code=500, message="Unavailable"))
-    hold = myair.hold("UpdateFgComponents")
-
-    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-    await hold.reached.wait()
-    action.cancel()
-    with pytest.raises(CancelledError):
-        await action
-    hold.release.set()
-    await hass.async_block_till_done()
-    # The lost-error report is made when the failed task is discarded.
-    collect()
-
-    errors = [record.exc_info[1] for record in caplog.records if record.exc_info]
-    assert "equipment_update_failed" not in [
-        error.translation_key for error in errors if isinstance(error, HomeAssistantError)
-    ]
-
-
-async def test_cancelled_force_poll_requests_equipment_at_the_next_refresh(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
-) -> None:
-    """Request equipment at the next ordinary refresh after a force poll was cancelled.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    entry = await _load(hass, freezer, ("sensor", _FILTER))
-    myair.device["filter"].total = 20
-    hold = myair.hold("GetEquipment")
-
-    poll = hass.async_create_task(
-        hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
-    )
-    await hold.reached.wait()
-    poll.cancel()
-    with pytest.raises(CancelledError):
-        await poll
-
-    await entry.runtime_data.async_refresh()
-    await hass.async_block_till_done()
-    assert _sensor(hass, _FILTER) == ("10", 20)
-
-
-async def test_reload_waits_for_an_update_and_shows_its_result(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
-) -> None:
-    """Show an update that myAir applies while the entry reloads.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    entry = await _load(hass, freezer, ("sensor", _FILTER))
-    hold = myair.hold("UpdateFgComponents")
-
-    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-    await hold.reached.wait()
-    reload = await _start_unload(hass, entry, reload=True)
-    # Without the wait, the reload would finish here and read the old schedule.
-    for _ in range(50):
-        await sleep(0)
-    hold.release.set()
-    await action
-    assert await reload
-    await hass.async_block_till_done()
-
-    assert _sensor(hass, _FILTER) == ("10", 20)
-
-
-async def test_force_poll_during_a_refresh_still_requests_equipment(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
-) -> None:
-    """Request equipment for a force poll that arrives while a refresh waits on myAir.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    entry = await _load(hass, freezer, ("sensor", _FILTER))
-    # The equipment is old enough that the next ordinary refresh requests it.
-    freezer.tick(timedelta(hours=7))
-    hold = myair.hold("GetEquipment", applied=True)
-
-    scheduled = hass.async_create_task(entry.runtime_data.async_refresh())
-    await hold.reached.wait()
-    # The schedule changes in myAir after the held answer was built.
-    myair.device["filter"].total = 20
-    forced = hass.async_create_task(
-        hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
-    )
-    # Let the force poll start while the first refresh still waits on myAir.
-    for _ in range(5):
-        await sleep(0)
-    hold.release.set()
-    await scheduled
-    await forced
-    await hass.async_block_till_done()
-
-    assert _sensor(hass, _FILTER)[1] == 20
 
 
 async def test_failed_update_still_refreshes_the_sensor(

@@ -1,6 +1,6 @@
 """Response actions for ResMed myAir."""
 
-from datetime import date, datetime
+from datetime import date
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_CONFIG_ENTRY_ID, ATTR_ENTITY_ID
@@ -12,9 +12,10 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import entity_registry as er, service
+from homeassistant.helpers import config_validation as cv, entity_registry as er, service
 from homeassistant.util import dt as dt_util
 from homeassistant.util.dt import parse_date
+import voluptuous as vol
 
 from .const import DOMAIN, EQUIPMENT_ENTITY_DOMAINS, EQUIPMENT_KEY_PREFIX
 from .coordinator import MYAIR_REQUEST_ERRORS, MyAirDataUpdateCoordinator, sensor_unique_id
@@ -22,6 +23,14 @@ from .coordinator import MYAIR_REQUEST_ERRORS, MyAirDataUpdateCoordinator, senso
 _TIMELINE_ACTION = "get_nightly_timeline"
 _REPLACEMENT_ACTION = "record_equipment_replacement"
 _INTERVAL_ACTION = "set_replacement_interval"
+# One entity, which Home Assistant passes as a list when it is given as a target.
+_ONE_ENTITY = vol.All(cv.entity_ids, vol.Length(min=1, max=1))
+_REPLACEMENT_SCHEMA = vol.Schema(
+    {vol.Required(ATTR_ENTITY_ID): _ONE_ENTITY, vol.Optional("date"): cv.date}
+)
+_INTERVAL_SCHEMA = vol.Schema(
+    {vol.Required(ATTR_ENTITY_ID): _ONE_ENTITY, vol.Required("days"): cv.positive_int}
+)
 
 
 def _equipment_target(
@@ -41,10 +50,7 @@ def _equipment_target(
         ServiceValidationError: The entity is not a myAir equipment entity of a
             loaded entry, or it belongs to a CPAP device the entry no longer tracks.
     """
-    entity_id = call.data.get(ATTR_ENTITY_ID)
-    if isinstance(entity_id, list) and len(entity_id) == 1:
-        entity_id = entity_id[0]
-    entry = er.async_get(hass).async_get(entity_id) if isinstance(entity_id, str) else None
+    entry = er.async_get(hass).async_get(call.data[ATTR_ENTITY_ID][0])
     # Equipment keys contain no underscores, so the key follows the last one.
     key = entry.unique_id.rpartition("_")[2] if entry is not None else ""
     if (
@@ -132,24 +138,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
             call (ServiceCall): Action call with an equipment entity and optional date.
 
         Raises:
-            ServiceValidationError: The entity or date is invalid, or the date is
-                in the future.
+            ServiceValidationError: The date is in the future.
         """
         coordinator, key = _equipment_target(hass, call)
         today = dt_util.now().date()
-        raw_date = call.data.get("date")
-        replaced_date: date | None = None
-        # An unknown field, such as a misspelled date, must not silently record today.
-        if call.data.keys() <= {ATTR_ENTITY_ID}:
-            replaced_date = today
-        elif isinstance(raw_date, str):
-            replaced_date = parse_date(raw_date)
-        elif isinstance(raw_date, date) and not isinstance(raw_date, datetime):
-            replaced_date = raw_date
-        if replaced_date is None:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="equipment_invalid_date"
-            )
+        replaced_date: date = call.data.get("date", today)
         if replaced_date > today:
             # myAir accepts a future date and moves the due date by it.
             raise ServiceValidationError(
@@ -162,38 +155,21 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
         Args:
             call (ServiceCall): Action call with an equipment entity and a day count.
-
-        Raises:
-            ServiceValidationError: The entity or day count is invalid.
         """
         coordinator, key = _equipment_target(hass, call)
-        raw_days = call.data.get("days")
-        if isinstance(raw_days, float) and raw_days.is_integer():
-            raw_days = int(raw_days)
-        if isinstance(raw_days, str) and raw_days.strip().isdigit():
-            try:
-                raw_days = int(raw_days)
-            except ValueError:
-                # isdigit() also accepts characters such as "²" that int() rejects.
-                raw_days = None
-        if type(raw_days) is not int or raw_days < 1:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="equipment_invalid_days"
-            )
-        await coordinator.async_update_equipment(key, recurrence_days=raw_days)
+        await coordinator.async_update_equipment(key, recurrence_days=call.data["days"])
 
-    # The equipment actions validate their input in the handlers.
     hass.services.async_register(
         DOMAIN,
         _REPLACEMENT_ACTION,
         record_equipment_replacement,
-        schema=None,  # type: ignore[arg-type]
+        schema=_REPLACEMENT_SCHEMA,
     )
     hass.services.async_register(
         DOMAIN,
         _INTERVAL_ACTION,
         set_replacement_interval,
-        schema=None,  # type: ignore[arg-type]
+        schema=_INTERVAL_SCHEMA,
     )
 
     service.async_register_admin_service(

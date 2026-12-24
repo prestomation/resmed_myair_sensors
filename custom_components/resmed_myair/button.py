@@ -70,16 +70,15 @@ class MyAirEquipmentReplacedButton(CoordinatorEntity[MyAirDataUpdateCoordinator]
         """Return whether myAir listed the component in the latest data.
 
         Returns:
-            bool: ``False`` after a failed refresh, while data is withheld, while
-                myAir does not list the component, or while myAir gives no
-                manufacturer for the component's mask.
+            bool: ``False`` after a failed refresh, while data is withheld, or while
+                myAir does not list the component.
         """
         data = self.coordinator.data
         return (
             super().available
             and isinstance(data, MyAirCoordinatorData)
             and not data.withheld
-            and any(item.key == self.component_key and item.can_update for item in data.equipment)
+            and any(item.key == self.component_key for item in data.equipment)
         )
 
     async def async_press(self) -> None:

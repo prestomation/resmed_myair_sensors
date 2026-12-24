@@ -408,18 +408,10 @@ class RESTClient(MyAirClient):
 
         Returns:
             tuple[MyAirEquipmentComponent, ...]: Components myAir lists for the equipment.
-
-        Raises:
-            ParsingError: The equipment response could not be interpreted, including a
-                device list that is neither a list nor null.
         """
         result = await self._graphql.query("GetEquipment", _EQUIPMENT_QUERY)
         data = _required_mapping(result.get("data"), "Invalid equipment response")
         wrapper = _required_mapping(data.get("getPatientWrapper"), "Invalid equipment patient")
-        devices = wrapper.get("fgDevices")
-        if devices is not None and not isinstance(devices, list):
-            # Treated as a failed lookup, so discovery is retried instead of recording an empty one.
-            raise ParsingError("Invalid equipment device list")
         metadata = data.get("getFeatureMetadata")
         management = metadata.get("equipmentManagement") if isinstance(metadata, Mapping) else None
         schedule_config = (

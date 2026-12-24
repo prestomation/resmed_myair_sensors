@@ -1,6 +1,6 @@
 """Device coordinator for resmed_myair."""
 
-from asyncio import CancelledError, Lock, timeout, wait
+from asyncio import Lock, timeout
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -178,7 +178,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         self._equipment: tuple[MyAirEquipmentComponent, ...] = ()
         self._equipment_fetched_at: datetime | None = None
         self._equipment_discovery_date: date | None = None
-        self._equipment_discovery_failed: date | None = None
         self._equipment_forced: bool = False
         self._client_lock = Lock()
         self._serial: str | None = config_entry.unique_id
@@ -374,8 +373,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         While any equipment sensor or button is enabled, the data is requested again
         after a few hours, on a new day, at the refresh after a failed request, after an
         update is sent, or by a force poll. While none is registered, it is requested
-        once a day so that the entities can be created, and once more at the next
-        refresh if that request fails.
+        once a day, or by a force poll, so that the entities can be created.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
@@ -383,9 +381,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         Returns:
             tuple[MyAirEquipmentComponent, ...]: Components from the latest response.
                 Empty after a failed request.
-
-        Raises:
-            CancelledError: The refresh was cancelled while it waited on myAir.
         """
         now = dt_util.utcnow()
         today = dt_util.as_local(now).date()
@@ -415,32 +410,18 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         elif self._equipment_discovery_date == today and not forced:
             return self._equipment
 
+        self._equipment_discovery_date = today
         try:
             async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
                 self._equipment = await self.myair_client.get_equipment(serial)
-        except CancelledError:
-            # A refresh cancelled while it waits on myAir, such as a force poll whose
-            # script was stopped, leaves its forced request to the next one.
-            self._equipment_forced = self._equipment_forced or forced
-            raise
         except MYAIR_REQUEST_ERRORS as err:
             _LOGGER.debug("Equipment lookup failed: %s", type(err).__name__)
-            # Like other data a refresh cannot get, the sensors become unknown, and the
-            # next refresh requests the equipment again.
+            # Like other data a refresh cannot get, the sensors become unknown. While any
+            # equipment entity is enabled, the next refresh requests the equipment again.
             self._equipment = ()
             self._equipment_fetched_at = None
-            if not registered:
-                # The first failure of the day clears an earlier successful discovery, so
-                # the next refresh retries it. After a second failure discovery waits for
-                # the next day, so an account whose requests always fail is not asked at
-                # every refresh.
-                self._equipment_discovery_date = (
-                    today if self._equipment_discovery_failed == today else None
-                )
-            self._equipment_discovery_failed = today
         else:
             self._equipment_fetched_at = now
-            self._equipment_discovery_date = today
         return self._equipment
 
     async def async_update_equipment(
@@ -452,32 +433,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
     ) -> None:
         """Record a replacement or a new interval in myAir, then refresh the equipment.
 
-        Once started, the update and refresh finish even if the calling action is
-        cancelled, because a cancelled refresh would leave the buttons unusable until the
-        next one. As a task of the entry, the update also delays a reload, which could
-        otherwise read the equipment before myAir applies the update. Home Assistant
-        waits at most 10 seconds for it.
-
-        Args:
-            key (str): Key of the equipment component.
-            replaced_date (date | None): Date the component was replaced.
-            recurrence_days (int | None): New number of days between replacements.
-        """
-        update = self.config_entry.async_create_task(
-            self.hass, self._async_update_and_refresh(key, replaced_date, recurrence_days)
-        )
-        # After a cancelled call nobody receives a failure, which would be logged as lost.
-        update.add_done_callback(lambda task: task.cancelled() or task.exception())
-        # Unlike awaiting the task, wait() does not cancel it with the call. shield() would
-        # log a failure after a cancelled call on some Python versions.
-        await wait([update])
-        await update
-
-    async def _async_update_and_refresh(
-        self, key: str, replaced_date: date | None, recurrence_days: int | None
-    ) -> None:
-        """Send an equipment update to myAir, then refresh the equipment.
-
         The equipment is refreshed even when the update fails, because myAir may
         have applied an update whose answer was lost.
 
@@ -488,11 +443,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
 
         Raises:
             HomeAssistantError: The update request failed or myAir did not confirm it.
-            RuntimeError: A runtime error while the same entry is still loaded.
             ServiceValidationError: The component is unknown, the CPAP device is
-                unverified, the entry was unloaded, myAir gives no manufacturer for
-                the component's mask, or the interval is outside the limits myAir
-                offers for the component.
+                unverified, the entry is not loaded, or the interval is outside the
+                limits myAir offers for the component.
         """
         request_error: Exception | None = None
         async with self._client_lock:
@@ -505,7 +458,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             try:
                 async with timeout(_EQUIPMENT_TIMEOUT_SECONDS):
                     await self.myair_client.connect()
-                    self._require_loaded_entry("equipment_entry_unloaded")
                     try:
                         await self._async_send_equipment_update(
                             serial, key, replaced_date, recurrence_days
@@ -513,18 +465,13 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                     except StaleSessionError:
                         # myAir rejected the session, so the update was not applied.
                         _LOGGER.info("Retrying equipment update with fresh authentication")
-                        self._require_loaded_entry("equipment_entry_unloaded")
                         await self.myair_client.connect(force=True)
-                        self._require_loaded_entry("equipment_entry_unloaded")
                         await self._async_send_equipment_update(
                             serial, key, replaced_date, recurrence_days
                         )
             except MYAIR_REQUEST_ERRORS as err:
                 _LOGGER.debug("Equipment update failed: %s", type(err).__name__)
                 request_error = err
-            except RuntimeError:
-                self._require_loaded_entry("equipment_entry_unloaded")
-                raise
         await self.async_force_poll()
         if request_error is not None:
             raise HomeAssistantError(
@@ -538,26 +485,15 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         replaced_date: date | None,
         recurrence_days: int | None,
     ) -> None:
-        """Find the component, check it and the interval, and send the update to myAir.
+        """Find the component, check the interval, and send the update to myAir.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
             key (str): Key of the equipment component.
             replaced_date (date | None): Date the component was replaced.
             recurrence_days (int | None): New number of days between replacements.
-
-        Raises:
-            ServiceValidationError: myAir gives no manufacturer for the component's
-                mask, or the interval is outside the limits myAir offers.
         """
         component = await self._async_equipment_component(serial, key)
-        # The lookup may have waited on myAir, so the entry can have unloaded since
-        # the caller last checked.
-        self._require_loaded_entry("equipment_entry_unloaded")
-        if not component.can_update:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="equipment_missing_manufacturer"
-            )
         _check_interval(component, recurrence_days)
         await self.myair_client.update_equipment(
             serial,

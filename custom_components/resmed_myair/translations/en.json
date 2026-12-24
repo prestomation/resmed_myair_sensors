@@ -57,17 +57,8 @@
         "equipment_interval_out_of_range": {
             "message": "{days} days is outside the range myAir offers for this component: {minimum} to {maximum} days."
         },
-        "equipment_invalid_date": {
-            "message": "Provide a valid replacement date."
-        },
-        "equipment_invalid_days": {
-            "message": "Provide a whole number of days, at least 1."
-        },
         "equipment_invalid_entity": {
             "message": "Select an equipment replacement sensor or button of a myAir account."
-        },
-        "equipment_missing_manufacturer": {
-            "message": "myAir did not give this mask's manufacturer, which it needs to record the change."
         },
         "equipment_other_device": {
             "message": "This equipment entity belongs to a CPAP device that this entry no longer tracks."
