@@ -447,6 +447,8 @@ async def test_replacement_action_records_today_or_an_earlier_date(
     [
         ("record_equipment_replacement", _FILTER, {"date": "2026-01-21"}, "equipment_future_date"),
         ("record_equipment_replacement", _FILTER, {"date": "15/01/2026"}, "equipment_invalid_date"),
+        ("record_equipment_replacement", _FILTER, {"date": None}, "equipment_invalid_date"),
+        ("record_equipment_replacement", _FILTER, {"day": "2026-01-15"}, "equipment_invalid_date"),
         ("set_replacement_interval", _FILTER, {"days": 14}, "equipment_interval_out_of_range"),
         ("set_replacement_interval", _FILTER, {"days": 366}, "equipment_interval_out_of_range"),
         ("set_replacement_interval", _CUSHION, {"days": 29}, "equipment_interval_out_of_range"),
