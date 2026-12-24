@@ -4,6 +4,7 @@ from asyncio import CancelledError, Event, Task, sleep
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from gc import collect
 from typing import Any
 from unittest.mock import patch
 
@@ -970,6 +971,65 @@ async def test_cancelled_update_still_finishes_and_keeps_the_button_working(
         "button", "press", {"entity_id": _entity_id(hass, "button", _FILTER)}, blocking=True
     )
     assert myair.device["filter"].replaced == _TODAY
+
+
+async def test_cancelled_update_that_fails_logs_no_lost_error(
+    hass: HomeAssistant,
+    myair: _FakeMyAir,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Keep an ordinary myAir failure out of the error log after the call was cancelled.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+        caplog (pytest.LogCaptureFixture): Captured log.
+    """
+    await _load(hass, freezer, ("sensor", _FILTER))
+    sent, reply = Event(), Event()
+
+    async def fail_update(
+        operation_name: str,
+        query: str,
+        initial: bool = False,
+        *,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Fail the update once the test allows a reply.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            query (str): GraphQL document.
+            initial (bool): Whether the request is part of setup.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response to any other request.
+
+        Raises:
+            ClientError: The request was the update.
+        """
+        if operation_name == "UpdateFgComponents":
+            sent.set()
+            await reply.wait()
+            raise ClientError("offline")
+        return await myair.query(operation_name, query, initial, variables=variables)
+
+    with patch.object(MyAirGraphQLClient, "query", side_effect=fail_update):
+        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+        await sent.wait()
+        action.cancel()
+        with pytest.raises(CancelledError):
+            await action
+        reply.set()
+        await hass.async_block_till_done()
+    # The lost-error report is made when the failed task is discarded.
+    collect()
+
+    errors = [record.exc_info[1] for record in caplog.records if record.exc_info]
+    assert not [error for error in errors if isinstance(error, HomeAssistantError)]
 
 
 async def test_cancelled_force_poll_requests_equipment_at_the_next_refresh(

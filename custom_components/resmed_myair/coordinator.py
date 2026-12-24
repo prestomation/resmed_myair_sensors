@@ -454,19 +454,27 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
 
         Once started, the update and refresh finish even if the calling action is
         cancelled, because a cancelled refresh would leave the buttons unusable until the
-        next one. As a task of the entry, the update also delays a reload, which would
-        otherwise read the equipment before myAir applies the update.
+        next one. As a task of the entry, the update also delays a reload, which could
+        otherwise read the equipment before myAir applies the update. Home Assistant
+        waits at most 10 seconds for it.
 
         Args:
             key (str): Key of the equipment component.
             replaced_date (date | None): Date the component was replaced.
             recurrence_days (int | None): New number of days between replacements.
+
+        Raises:
+            CancelledError: The calling action was cancelled; the update still finishes.
         """
-        await shield(
-            self.config_entry.async_create_task(
-                self.hass, self._async_update_and_refresh(key, replaced_date, recurrence_days)
-            )
+        update = self.config_entry.async_create_task(
+            self.hass, self._async_update_and_refresh(key, replaced_date, recurrence_days)
         )
+        try:
+            await shield(update)
+        except CancelledError:
+            # Nobody is left to receive a failure, which would be logged as a lost error.
+            update.add_done_callback(lambda task: task.cancelled() or task.exception())
+            raise
 
     async def _async_update_and_refresh(
         self, key: str, replaced_date: date | None, recurrence_days: int | None
@@ -545,9 +553,6 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         # the caller last checked.
         self._require_loaded_entry("equipment_entry_unloaded")
         _check_interval(component, recurrence_days)
-        # myAir may apply the update even if this call is cancelled before its reply, and
-        # then no force poll follows. The next refresh of any kind requests equipment again.
-        self._equipment_forced = True
         await self.myair_client.update_equipment(
             serial,
             component,
