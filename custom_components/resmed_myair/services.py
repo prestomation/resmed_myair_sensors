@@ -25,8 +25,9 @@ _REPLACEMENT_ACTION = "record_equipment_replacement"
 _INTERVAL_ACTION = "set_replacement_interval"
 # One entity, which Home Assistant passes as a list when it is given as a target.
 _ONE_ENTITY = vol.All(cv.entity_ids, vol.Length(min=1, max=1))
+# cv.date alone accepts a YAML date with a time, which cannot be compared with a date.
 _REPLACEMENT_SCHEMA = vol.Schema(
-    {vol.Required(ATTR_ENTITY_ID): _ONE_ENTITY, vol.Optional("date"): cv.date}
+    {vol.Required(ATTR_ENTITY_ID): _ONE_ENTITY, vol.Optional("date"): vol.All(cv.string, cv.date)}
 )
 _INTERVAL_SCHEMA = vol.Schema(
     {vol.Required(ATTR_ENTITY_ID): _ONE_ENTITY, vol.Required("days"): cv.positive_int}

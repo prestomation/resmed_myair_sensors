@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -492,11 +492,18 @@ async def test_invalid_requests_are_rejected_before_myair(
     assert myair.updates == []
 
 
-@pytest.mark.parametrize("data", [{"date": "15/01/2026"}, {"day": "2026-01-15"}])
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"date": "15/01/2026"},
+        {"date": datetime(2026, 1, 15, 10, tzinfo=UTC)},
+        {"day": "2026-01-15"},
+    ],
+)
 async def test_replacement_action_does_not_record_today_for_a_bad_date(
     hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory, data: dict[str, Any]
 ) -> None:
-    """Refuse an unreadable date or a misspelled field instead of recording today.
+    """Refuse an unreadable date, a date with a time, or a misspelled field instead of recording today.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
