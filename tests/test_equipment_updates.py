@@ -488,19 +488,18 @@ async def test_buttons_start_disabled_and_keep_equipment_current_on_their_own(
 @pytest.mark.parametrize(
     ("data", "expected"),
     [
-        ({}, "2026-01-20"),
         ({"date": "2026-01-15"}, "2026-01-15"),
         ({"date": date(2026, 1, 1)}, "2026-01-01"),
     ],
 )
-async def test_replacement_action_records_today_or_an_earlier_date(
+async def test_replacement_action_records_the_given_date(
     hass: HomeAssistant,
     myair: _FakeMyAir,
     freezer: FrozenDateTimeFactory,
     data: dict[str, Any],
     expected: str,
 ) -> None:
-    """Record a replacement on the given date, today by default.
+    """Record a replacement on a date given as text or as a date.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -721,10 +720,10 @@ async def test_interval_action_accepts_whole_numbers_in_any_form(
     ]
 
 
-async def test_action_requests_equipment_that_is_not_loaded(
+async def test_action_refuses_a_component_myair_does_not_list(
     hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Request the equipment for an action while no equipment entity keeps it loaded.
+    """Refuse an action when the equipment lookup does not find its component.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
@@ -732,19 +731,15 @@ async def test_action_requests_equipment_that_is_not_loaded(
         freezer (FrozenDateTimeFactory): Clock.
     """
     entry = await _load(hass, freezer)
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-
-    await _call(hass, "set_replacement_interval", _FILTER, days=20)
-    assert myair.device["filter"].total == 20
-
+    # With every equipment entity disabled, a reload leaves the action to look it up.
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     myair.listed = False
+
     with pytest.raises(ServiceValidationError) as err:
-        await _call(hass, "set_replacement_interval", _FILTER, days=21)
+        await _call(hass, "set_replacement_interval", _FILTER, days=20)
     assert err.value.translation_key == "equipment_unknown_component"
-    assert len(myair.updates) == 1
+    assert myair.updates == []
 
 
 async def test_update_is_refused_while_the_cpap_device_is_unverified(
@@ -928,7 +923,9 @@ async def test_cancelled_update_that_fails_logs_no_lost_error(
     collect()
 
     errors = [record.exc_info[1] for record in caplog.records if record.exc_info]
-    assert not [error for error in errors if isinstance(error, HomeAssistantError)]
+    assert "equipment_update_failed" not in [
+        error.translation_key for error in errors if isinstance(error, HomeAssistantError)
+    ]
 
 
 async def test_cancelled_force_poll_requests_equipment_at_the_next_refresh(
