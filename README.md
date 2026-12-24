@@ -15,7 +15,7 @@
 | custom\_components/resmed\_myair/const.py                |       30 |        0 |        0 |        0 |    100% |           |
 | custom\_components/resmed\_myair/coordinator.py          |      270 |        2 |       84 |        2 |     99% |  459, 621 |
 | custom\_components/resmed\_myair/models.py               |      146 |        0 |       40 |        0 |    100% |           |
-| custom\_components/resmed\_myair/recorder.py             |      171 |        8 |       60 |        5 |     94% |206, 456, 587, 590-593, 612 |
+| custom\_components/resmed\_myair/recorder.py             |      171 |        8 |       60 |        5 |     94% |207, 457, 588, 591-594, 613 |
 | custom\_components/resmed\_myair/redaction.py            |       17 |        0 |       10 |        0 |    100% |           |
 | custom\_components/resmed\_myair/sensor.py               |      176 |        1 |       30 |        2 |     99% |62, 244-\>246 |
 | custom\_components/resmed\_myair/services.py             |       32 |        0 |        8 |        0 |    100% |           |
