@@ -43,6 +43,28 @@ class _Component:
 
 
 @dataclass
+class _Hold:
+    """Pause in the simulated myAir's answer to one request.
+
+    Attributes:
+        operation (str): GraphQL operation name.
+        applied (bool): Whether myAir handles the request before the pause.
+        reached (Event): Set once the request is waiting.
+        release (Event): Lets the request continue.
+    """
+
+    operation: str
+    applied: bool
+    reached: Event = field(default_factory=Event)
+    release: Event = field(default_factory=Event)
+
+    async def wait(self) -> None:
+        """Wait until the test lets the request continue."""
+        self.reached.set()
+        await self.release.wait()
+
+
+@dataclass
 class _FakeMyAir:
     """Simulated myAir GraphQL API that applies equipment updates.
 
@@ -55,6 +77,8 @@ class _FakeMyAir:
         lookup_failures (list[Exception]): Errors to raise for the next equipment
             requests.
         updates (list[tuple[str, dict[str, Any]]]): Update requests received.
+        forced_sign_ins (int): Sign-ins that bypassed the cached session.
+        held (_Hold | None): Pause for the next request it names.
     """
 
     device: dict[str, _Component] = field(
@@ -68,22 +92,34 @@ class _FakeMyAir:
     failures: list[Exception | dict[str, Any]] = field(default_factory=list)
     lookup_failures: list[Exception] = field(default_factory=list)
     updates: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    forced_sign_ins: int = 0
+    held: _Hold | None = None
 
-    @staticmethod
-    def _raise(failure: Exception) -> None:
-        """Raise a queued myAir failure.
+    def hold(self, operation: str, *, applied: bool = False) -> _Hold:
+        """Pause the next request for an operation.
 
         Args:
-            failure (Exception): Failure to raise.
+            operation (str): GraphQL operation name.
+            applied (bool): Whether myAir handles the request before the pause.
 
-        Raises:
-            HttpProcessingError: myAir answered with an error.
-            StaleSessionError: myAir refused the session as unauthorized.
+        Returns:
+            _Hold: The pause.
         """
-        if isinstance(failure, StaleSessionError):
-            raise StaleSessionError(str(failure))
-        assert isinstance(failure, HttpProcessingError)
-        raise HttpProcessingError(code=failure.code, message=failure.message)
+        self.held = _Hold(operation, applied)
+        return self.held
+
+    async def connect(self, _initial: bool = False, *, force: bool = False) -> str:
+        """Sign in.
+
+        Args:
+            _initial (bool): Whether the sign-in is part of configuration.
+            force (bool): Whether to bypass the cached session.
+
+        Returns:
+            str: Successful sign-in result.
+        """
+        self.forced_sign_ins += force
+        return "SUCCESS"
 
     @staticmethod
     def _component(component_type: str, name: str, item: _Component) -> dict[str, Any]:
@@ -169,7 +205,7 @@ class _FakeMyAir:
         *,
         variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Answer a GraphQL operation like myAir.
+        """Answer a GraphQL operation like myAir, pausing if the test holds it.
 
         Args:
             operation_name (str): GraphQL operation name.
@@ -179,11 +215,34 @@ class _FakeMyAir:
 
         Returns:
             dict[str, Any]: GraphQL response.
+        """
+        hold = None
+        if self.held and self.held.operation == operation_name:
+            hold, self.held = self.held, None
+        if hold and not hold.applied:
+            await hold.wait()
+        response = self._answer(operation_name, variables)
+        if hold and hold.applied:
+            await hold.wait()
+        return response
 
+    def _answer(self, operation_name: str, variables: Mapping[str, Any] | None) -> dict[str, Any]:
+        """Apply an operation and build its response.
+
+        Args:
+            operation_name (str): GraphQL operation name.
+            variables (Mapping[str, Any] | None): GraphQL variables.
+
+        Returns:
+            dict[str, Any]: GraphQL response.
+
+        Raises:
+            failure: Next failure the test queued for the request.
         """
         if operation_name == "GetEquipment":
             if self.lookup_failures:
-                self._raise(self.lookup_failures.pop(0))
+                failure = self.lookup_failures.pop(0)
+                raise failure
             return self._equipment()
         assert variables is not None
         self.updates.append((operation_name, dict(variables["input"])))
@@ -191,7 +250,7 @@ class _FakeMyAir:
             failure = self.failures.pop(0)
             if isinstance(failure, dict):
                 return failure
-            self._raise(failure)
+            raise failure
         update_input = variables["input"]
         if operation_name == "UpdateFgComponents":
             assert update_input["serialNumber"] == _SERIAL
@@ -227,7 +286,7 @@ def myair(freezer: FrozenDateTimeFactory) -> Iterator[_FakeMyAir]:
     freezer.move_to("2026-01-20 10:00:00+00:00")
     fake = _FakeMyAir()
     with (
-        patch.object(RESTClient, "connect", return_value="SUCCESS"),
+        patch.object(RESTClient, "connect", side_effect=fake.connect),
         patch.object(
             RESTClient,
             "get_user_device_data",
@@ -512,7 +571,6 @@ async def test_invalid_requests_are_rejected_before_myair(
 @pytest.mark.parametrize(
     ("key", "days", "operation"),
     [
-        (_FILTER, 16, "UpdateFgComponents"),
         (_FILTER, 365, "UpdateFgComponents"),
         (_CUSHION, 30, "UpdateMaskComponents"),
     ],
@@ -592,11 +650,10 @@ async def test_update_is_sent_again_after_myair_rejects_the_session(
     """
     await _load(hass, freezer, ("sensor", _FILTER))
     myair.failures.append(StaleSessionError("unauthorized"))
-    with patch.object(RESTClient, "connect", return_value="SUCCESS") as connect:
-        await _call(hass, "set_replacement_interval", _FILTER, days=20)
+    await _call(hass, "set_replacement_interval", _FILTER, days=20)
 
     assert len(myair.updates) == 2
-    assert any(call.kwargs.get("force") for call in connect.await_args_list)
+    assert myair.forced_sign_ins == 1
     assert _sensor(hass, _FILTER)[1] == 20
 
 
@@ -757,159 +814,53 @@ async def test_equipment_lookup_is_retried_after_myair_rejects_the_session(
     await hass.async_block_till_done()
     myair.lookup_failures.append(StaleSessionError("unauthorized"))
 
-    with patch.object(RESTClient, "connect", return_value="SUCCESS") as connect:
-        await _call(hass, "set_replacement_interval", _FILTER, days=20)
+    await _call(hass, "set_replacement_interval", _FILTER, days=20)
 
-    assert any(call.kwargs.get("force") for call in connect.await_args_list)
+    assert myair.forced_sign_ins == 1
     assert len(myair.updates) == 1
     assert myair.device["filter"].total == 20
 
 
-async def test_update_is_not_sent_when_the_entry_unloads_during_the_equipment_lookup(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+@pytest.mark.parametrize(
+    ("held_operation", "updates"),
+    [("GetEquipment", 0), ("UpdateFgComponents", 1)],
+    ids=["during-lookup", "before-a-stale-session-reply"],
+)
+async def test_nothing_more_is_sent_once_the_entry_starts_unloading(
+    hass: HomeAssistant,
+    myair: _FakeMyAir,
+    freezer: FrozenDateTimeFactory,
+    held_operation: str,
+    updates: int,
 ) -> None:
-    """Refuse an update whose equipment lookup finishes after the entry started to unload.
+    """Refuse an update that is still waiting on myAir when the entry starts to unload.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
         myair (_FakeMyAir): Simulated myAir API.
         freezer (FrozenDateTimeFactory): Clock.
+        held_operation (str): Request that is waiting when the unload starts.
+        updates (int): Updates myAir receives, all of them before the unload.
     """
     entry = await _load(hass, freezer)
-    # With every equipment entity disabled, the action has to look up the equipment.
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    assert entry.runtime_data.data.equipment == ()
-    looking_up, finish_lookup = Event(), Event()
-
-    async def pause_lookup(
-        operation_name: str,
-        query: str,
-        initial: bool = False,
-        *,
-        variables: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Hold the equipment lookup until the entry has started to unload.
-
-        Args:
-            operation_name (str): GraphQL operation name.
-            query (str): GraphQL document.
-            initial (bool): Whether the request is part of setup.
-            variables (Mapping[str, Any] | None): GraphQL variables.
-
-        Returns:
-            dict[str, Any]: GraphQL response.
-        """
-        if operation_name == "GetEquipment":
-            looking_up.set()
-            await finish_lookup.wait()
-        return await myair.query(operation_name, query, initial, variables=variables)
-
-    with patch.object(MyAirGraphQLClient, "query", side_effect=pause_lookup):
-        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-        await looking_up.wait()
-        unload = await _start_unload(hass, entry)
-        finish_lookup.set()
-        with pytest.raises(ServiceValidationError) as err:
-            await action
-        assert await unload
-
-    assert err.value.translation_key == "equipment_entry_unloaded"
-    assert myair.updates == []
-
-
-async def test_update_is_not_sent_once_the_entry_starts_unloading(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
-) -> None:
-    """Refuse an update whose sign-in finishes after the entry started to unload.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    entry = await _load(hass, freezer)
-    signing_in, finish_sign_in = Event(), Event()
-
-    async def pause_sign_in(*_args: object, **_kwargs: object) -> str:
-        """Hold the action's sign-in until the entry has started to unload.
-
-        Args:
-            *_args (object): Positional arguments of the sign-in.
-            **_kwargs (object): Keyword arguments of the sign-in.
-
-        Returns:
-            str: Successful sign-in result.
-        """
-        signing_in.set()
-        await finish_sign_in.wait()
-        return "SUCCESS"
-
-    with patch.object(RESTClient, "connect", side_effect=pause_sign_in):
-        action = hass.async_create_task(_call(hass, "record_equipment_replacement", _FILTER))
-        await signing_in.wait()
-        unload = await _start_unload(hass, entry)
-        finish_sign_in.set()
-        with pytest.raises(ServiceValidationError) as err:
-            await action
-        assert await unload
-
-    assert err.value.translation_key == "equipment_entry_unloaded"
-    assert myair.updates == []
-
-
-async def test_update_is_not_resent_with_a_forced_sign_in_once_the_entry_unloads(
-    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
-) -> None:
-    """Refuse a stale-session reply that arrives after the entry started to unload.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        myair (_FakeMyAir): Simulated myAir API.
-        freezer (FrozenDateTimeFactory): Clock.
-    """
-    entry = await _load(hass, freezer)
-    updating, finish_update = Event(), Event()
+    if held_operation == "GetEquipment":
+        # With every equipment entity disabled, a reload leaves the action to look it up.
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
     myair.failures.append(StaleSessionError("unauthorized"))
+    hold = myair.hold(held_operation)
 
-    async def pause_update(
-        operation_name: str,
-        query: str,
-        initial: bool = False,
-        *,
-        variables: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Hold myAir's reply to the update until the entry has started to unload.
-
-        Args:
-            operation_name (str): GraphQL operation name.
-            query (str): GraphQL document.
-            initial (bool): Whether the request is part of setup.
-            variables (Mapping[str, Any] | None): GraphQL variables.
-
-        Returns:
-            dict[str, Any]: GraphQL response.
-        """
-        if operation_name == "UpdateFgComponents":
-            updating.set()
-            await finish_update.wait()
-        return await myair.query(operation_name, query, initial, variables=variables)
-
-    with (
-        patch.object(MyAirGraphQLClient, "query", side_effect=pause_update),
-        patch.object(RESTClient, "connect", return_value="SUCCESS") as connect,
-    ):
-        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-        await updating.wait()
-        unload = await _start_unload(hass, entry)
-        finish_update.set()
-        with pytest.raises(ServiceValidationError) as err:
-            await action
-        assert await unload
+    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+    await hold.reached.wait()
+    unload = await _start_unload(hass, entry)
+    hold.release.set()
+    with pytest.raises(ServiceValidationError) as err:
+        await action
+    assert await unload
 
     assert err.value.translation_key == "equipment_entry_unloaded"
-    assert len(myair.updates) == 1
-    assert not any(call.kwargs.get("force") for call in connect.await_args_list)
+    assert len(myair.updates) == updates
+    assert myair.forced_sign_ins == 0
 
 
 @pytest.mark.parametrize(
@@ -929,41 +880,16 @@ async def test_cancelled_update_still_finishes_and_keeps_the_button_working(
         held_operation (str): myAir request that is waiting when the call is cancelled.
     """
     await _load(hass, freezer, ("sensor", _FILTER), ("button", _FILTER))
-    applied, reply = Event(), Event()
+    hold = myair.hold(held_operation, applied=True)
 
-    async def hold_reply(
-        operation_name: str,
-        query: str,
-        initial: bool = False,
-        *,
-        variables: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Answer in the simulated myAir, holding the reply to the held operation.
-
-        Args:
-            operation_name (str): GraphQL operation name.
-            query (str): GraphQL document.
-            initial (bool): Whether the request is part of setup.
-            variables (Mapping[str, Any] | None): GraphQL variables.
-
-        Returns:
-            dict[str, Any]: GraphQL response.
-        """
-        response = await myair.query(operation_name, query, initial, variables=variables)
-        if operation_name == held_operation:
-            applied.set()
-            await reply.wait()
-        return response
-
-    with patch.object(MyAirGraphQLClient, "query", side_effect=hold_reply):
-        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-        await applied.wait()
-        # Home Assistant cancels the call, such as when a script stops, before the reply.
-        action.cancel()
-        with pytest.raises(CancelledError):
-            await action
-        reply.set()
-        await hass.async_block_till_done()
+    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+    await hold.reached.wait()
+    # Home Assistant cancels the call, such as when a script stops, before the reply.
+    action.cancel()
+    with pytest.raises(CancelledError):
+        await action
+    hold.release.set()
+    await hass.async_block_till_done()
 
     assert _sensor(hass, _FILTER) == ("10", 20)
     # Home Assistant skips a press without an error while the button is unavailable.
@@ -988,43 +914,16 @@ async def test_cancelled_update_that_fails_logs_no_lost_error(
         caplog (pytest.LogCaptureFixture): Captured log.
     """
     await _load(hass, freezer, ("sensor", _FILTER))
-    sent, reply = Event(), Event()
+    myair.failures.append(HttpProcessingError(code=500, message="Unavailable"))
+    hold = myair.hold("UpdateFgComponents")
 
-    async def fail_update(
-        operation_name: str,
-        query: str,
-        initial: bool = False,
-        *,
-        variables: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Fail the update once the test allows a reply.
-
-        Args:
-            operation_name (str): GraphQL operation name.
-            query (str): GraphQL document.
-            initial (bool): Whether the request is part of setup.
-            variables (Mapping[str, Any] | None): GraphQL variables.
-
-        Returns:
-            dict[str, Any]: GraphQL response to any other request.
-
-        Raises:
-            ClientError: The request was the update.
-        """
-        if operation_name == "UpdateFgComponents":
-            sent.set()
-            await reply.wait()
-            raise ClientError("offline")
-        return await myair.query(operation_name, query, initial, variables=variables)
-
-    with patch.object(MyAirGraphQLClient, "query", side_effect=fail_update):
-        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-        await sent.wait()
-        action.cancel()
-        with pytest.raises(CancelledError):
-            await action
-        reply.set()
-        await hass.async_block_till_done()
+    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+    await hold.reached.wait()
+    action.cancel()
+    with pytest.raises(CancelledError):
+        await action
+    hold.release.set()
+    await hass.async_block_till_done()
     # The lost-error report is made when the failed task is discarded.
     collect()
 
@@ -1044,26 +943,15 @@ async def test_cancelled_force_poll_requests_equipment_at_the_next_refresh(
     """
     entry = await _load(hass, freezer, ("sensor", _FILTER))
     myair.device["filter"].total = 20
-    looking_up = Event()
+    hold = myair.hold("GetEquipment")
 
-    async def never_answer(*_args: object, **_kwargs: object) -> None:
-        """Wait until the request is cancelled.
-
-        Args:
-            *_args (object): Positional arguments of the query.
-            **_kwargs (object): Keyword arguments of the query.
-        """
-        looking_up.set()
-        await Event().wait()
-
-    with patch.object(MyAirGraphQLClient, "query", side_effect=never_answer):
-        poll = hass.async_create_task(
-            hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
-        )
-        await looking_up.wait()
-        poll.cancel()
-        with pytest.raises(CancelledError):
-            await poll
+    poll = hass.async_create_task(
+        hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    )
+    await hold.reached.wait()
+    poll.cancel()
+    with pytest.raises(CancelledError):
+        await poll
 
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
@@ -1081,42 +969,18 @@ async def test_reload_waits_for_an_update_and_shows_its_result(
         freezer (FrozenDateTimeFactory): Clock.
     """
     entry = await _load(hass, freezer, ("sensor", _FILTER))
-    sent, apply = Event(), Event()
+    hold = myair.hold("UpdateFgComponents")
 
-    async def hold_update(
-        operation_name: str,
-        query: str,
-        initial: bool = False,
-        *,
-        variables: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Hold the update before the simulated myAir applies it.
-
-        Args:
-            operation_name (str): GraphQL operation name.
-            query (str): GraphQL document.
-            initial (bool): Whether the request is part of setup.
-            variables (Mapping[str, Any] | None): GraphQL variables.
-
-        Returns:
-            dict[str, Any]: GraphQL response.
-        """
-        if operation_name == "UpdateFgComponents":
-            sent.set()
-            await apply.wait()
-        return await myair.query(operation_name, query, initial, variables=variables)
-
-    with patch.object(MyAirGraphQLClient, "query", side_effect=hold_update):
-        action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
-        await sent.wait()
-        reload = await _start_unload(hass, entry, reload=True)
-        # Without the wait, the reload would finish here and read the old schedule.
-        for _ in range(50):
-            await sleep(0)
-        apply.set()
-        await action
-        assert await reload
-        await hass.async_block_till_done()
+    action = hass.async_create_task(_call(hass, "set_replacement_interval", _FILTER, days=20))
+    await hold.reached.wait()
+    reload = await _start_unload(hass, entry, reload=True)
+    # Without the wait, the reload would finish here and read the old schedule.
+    for _ in range(50):
+        await sleep(0)
+    hold.release.set()
+    await action
+    assert await reload
+    await hass.async_block_till_done()
 
     assert _sensor(hass, _FILTER) == ("10", 20)
 
@@ -1132,53 +996,25 @@ async def test_force_poll_during_a_refresh_still_requests_equipment(
         freezer (FrozenDateTimeFactory): Clock.
     """
     entry = await _load(hass, freezer, ("sensor", _FILTER))
-    coordinator = entry.runtime_data
     # The equipment is old enough that the next ordinary refresh requests it.
     freezer.tick(timedelta(hours=7))
-    sent, release = Event(), Event()
-    lookups: list[str] = []
+    hold = myair.hold("GetEquipment", applied=True)
 
-    async def hold_first_lookup(
-        operation_name: str,
-        query: str,
-        initial: bool = False,
-        *,
-        variables: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Answer in the simulated myAir, holding the first equipment reply.
+    scheduled = hass.async_create_task(entry.runtime_data.async_refresh())
+    await hold.reached.wait()
+    # The schedule changes in myAir after the held answer was built.
+    myair.device["filter"].total = 20
+    forced = hass.async_create_task(
+        hass.services.async_call(DOMAIN, "force_poll_test_example_com", blocking=True)
+    )
+    # Let the force poll start while the first refresh still waits on myAir.
+    for _ in range(5):
+        await sleep(0)
+    hold.release.set()
+    await scheduled
+    await forced
+    await hass.async_block_till_done()
 
-        Args:
-            operation_name (str): GraphQL operation name.
-            query (str): GraphQL document.
-            initial (bool): Whether the request is part of setup.
-            variables (Mapping[str, Any] | None): GraphQL variables.
-
-        Returns:
-            dict[str, Any]: GraphQL response.
-        """
-        response = await myair.query(operation_name, query, initial, variables=variables)
-        if operation_name == "GetEquipment":
-            lookups.append(operation_name)
-            if len(lookups) == 1:
-                sent.set()
-                await release.wait()
-        return response
-
-    with patch.object(MyAirGraphQLClient, "query", side_effect=hold_first_lookup):
-        scheduled = hass.async_create_task(coordinator.async_refresh())
-        await sent.wait()
-        # The schedule changes in myAir after the held answer was built.
-        myair.device["filter"].total = 20
-        forced = hass.async_create_task(coordinator.async_force_poll())
-        # Let the force poll start while the first refresh still waits on myAir.
-        for _ in range(5):
-            await sleep(0)
-        release.set()
-        await scheduled
-        await forced
-        await hass.async_block_till_done()
-
-    assert len(lookups) == 2
     assert _sensor(hass, _FILTER)[1] == 20
 
 

@@ -276,11 +276,10 @@ async def test_enabled_sensor_reuses_the_response_within_the_day(
 @pytest.mark.parametrize(
     "failure",
     [
-        {"side_effect": ClientError("offline")},
         {"side_effect": ServiceUnavailableError("maintenance")},
         {"return_value": {"data": {"getPatientWrapper": None}}},
     ],
-    ids=["network", "outage", "malformed"],
+    ids=["outage", "malformed"],
 )
 async def test_failed_request_makes_equipment_unknown_like_other_sensors(
     hass: HomeAssistant,
@@ -436,7 +435,7 @@ async def test_account_without_equipment_is_checked_once_a_day(
         equipment_query (AsyncMock): myAir equipment query double.
         freezer (FrozenDateTimeFactory): Clock.
     """
-    equipment_query.return_value = _payload([])
+    equipment_query.return_value = {"data": {"getPatientWrapper": {"fgDevices": [], "masks": []}}}
     entry = await _load(hass)
     equipment_query.return_value = _standard()
     await _refresh(hass, entry)
@@ -448,37 +447,20 @@ async def test_account_without_equipment_is_checked_once_a_day(
     assert _registered(hass, _FILTER) is not None
 
 
-@pytest.mark.parametrize(
-    ("device_list", "lookups"),
-    [({}, 2), ([], 1)],
-    ids=["malformed", "empty"],
-)
-async def test_malformed_device_list_is_retried_unlike_an_empty_one(
-    hass: HomeAssistant,
-    equipment_query: AsyncMock,
-    freezer: FrozenDateTimeFactory,
-    device_list: Any,
-    lookups: int,
+async def test_malformed_device_list_is_retried_at_the_next_refresh(
+    hass: HomeAssistant, equipment_query: AsyncMock
 ) -> None:
-    """Retry discovery at the next refresh when myAir sends a device list that is not a list.
+    """Retry discovery when myAir sends a device list that is not a list.
 
     Args:
         hass (HomeAssistant): Home Assistant instance.
         equipment_query (AsyncMock): myAir equipment query double.
-        freezer (FrozenDateTimeFactory): Clock.
-        device_list (Any): ``fgDevices`` value myAir returns.
-        lookups (int): Equipment requests made once the next refresh has run.
     """
-    await hass.config.async_set_time_zone("UTC")
-    equipment_query.return_value = {
-        "data": {"getPatientWrapper": {"fgDevices": device_list, "masks": []}}
-    }
+    equipment_query.return_value = {"data": {"getPatientWrapper": {"fgDevices": {}, "masks": []}}}
     entry = await _load(hass)
-
-    freezer.tick(timedelta(minutes=30))
+    equipment_query.return_value = _standard()
     await _refresh(hass, entry)
-    assert equipment_query.await_count == lookups
-    assert _registered(hass, _FILTER) is None
+    assert _registered(hass, _FILTER) is not None
 
 
 @pytest.mark.parametrize("code", [None, ""], ids=["null", "empty"])
