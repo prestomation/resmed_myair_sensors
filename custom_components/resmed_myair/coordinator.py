@@ -10,7 +10,7 @@ from typing import Any
 from aiohttp import ClientError
 from aiohttp.http_exceptions import HttpProcessingError
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
@@ -63,8 +63,8 @@ _EQUIPMENT_TIMEOUT_SECONDS = 20
 # Replacement schedules are counted in days, so most refreshes reuse the last response.
 _EQUIPMENT_INTERVAL = timedelta(hours=6)
 _PROVISIONAL_MARKER = "entry-"
-# Errors an optional request can raise without failing the refresh.
-TIMELINE_REQUEST_ERRORS = (
+# Errors a timeline or equipment request can raise when myAir cannot be reached or used.
+MYAIR_REQUEST_ERRORS = (
     AuthenticationError,
     ClientError,
     HttpProcessingError,
@@ -90,31 +90,6 @@ def sensor_unique_id(config_entry_id: str, serial: str | None, key: str) -> str:
     """
     marker = serial or f"{_PROVISIONAL_MARKER}{config_entry_id}"
     return f"{DOMAIN}_{marker}_{key}"
-
-
-@callback
-def registered_equipment_names(
-    hass: HomeAssistant, config_entry_id: str, serial: str, domain: str
-) -> dict[str, str]:
-    """Return the registered equipment entities of one domain for a CPAP device.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance.
-        config_entry_id (str): Entry that owns the entities.
-        serial (str): Serial of the Configured CPAP Device.
-        domain (str): Entity domain, such as ``sensor`` or ``button``.
-
-    Returns:
-        dict[str, str]: Entity name by component key.
-    """
-    prefix = sensor_unique_id(config_entry_id, serial, EQUIPMENT_KEY_PREFIX)
-    names: dict[str, str] = {}
-    for entry in er.async_entries_for_config_entry(er.async_get(hass), config_entry_id):
-        if entry.domain == domain and entry.unique_id.startswith(prefix):
-            # Equipment keys contain no underscores, so the key follows the last one.
-            key = entry.unique_id.rpartition("_")[2]
-            names[key] = entry.original_name or key
-    return names
 
 
 def _check_interval(component: MyAirEquipmentComponent, recurrence_days: int | None) -> None:
@@ -376,7 +351,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                     timelines = await self.myair_client.get_nightly_therapy_timelines(
                         first_night, latest
                     )
-            except TIMELINE_REQUEST_ERRORS as err:
+            except MYAIR_REQUEST_ERRORS as err:
                 _LOGGER.debug(
                     "Nightly Therapy Timeline lookup from %s failed: %s",
                     first_night,
@@ -448,7 +423,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             # update whose action was stopped, leaves its forced request to the next one.
             self._equipment_forced = self._equipment_forced or forced
             raise
-        except TIMELINE_REQUEST_ERRORS as err:
+        except MYAIR_REQUEST_ERRORS as err:
             _LOGGER.debug("Equipment lookup failed: %s", type(err).__name__)
             # Like other data a refresh cannot get, the sensors become unknown, and the
             # next refresh requests the equipment again.
@@ -517,7 +492,7 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
                         await self._async_send_equipment_update(
                             serial, key, replaced_date, recurrence_days
                         )
-            except TIMELINE_REQUEST_ERRORS as err:
+            except MYAIR_REQUEST_ERRORS as err:
                 _LOGGER.debug("Equipment update failed: %s", type(err).__name__)
                 request_error = err
             except RuntimeError:

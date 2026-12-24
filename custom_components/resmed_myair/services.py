@@ -17,7 +17,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.dt import parse_date
 
 from .const import DOMAIN, EQUIPMENT_ENTITY_DOMAINS, EQUIPMENT_KEY_PREFIX
-from .coordinator import TIMELINE_REQUEST_ERRORS, MyAirDataUpdateCoordinator, sensor_unique_id
+from .coordinator import MYAIR_REQUEST_ERRORS, MyAirDataUpdateCoordinator, sensor_unique_id
 
 _TIMELINE_ACTION = "get_nightly_timeline"
 _REPLACEMENT_ACTION = "record_equipment_replacement"
@@ -112,7 +112,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         coordinator: MyAirDataUpdateCoordinator = entry.runtime_data
         try:
             timeline = await coordinator.async_get_nightly_therapy_timeline(assigned_date)
-        except TIMELINE_REQUEST_ERRORS:
+        except MYAIR_REQUEST_ERRORS:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="timeline_request_failed"
             ) from None

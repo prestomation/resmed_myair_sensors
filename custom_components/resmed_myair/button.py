@@ -3,14 +3,15 @@
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .coordinator import MyAirDataUpdateCoordinator, registered_equipment_names, sensor_unique_id
+from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
+from .equipment import async_setup_equipment_entities
 from .models import MyAirCoordinatorData
 
 
@@ -29,50 +30,14 @@ async def async_setup_entry(
             add entity instances.
     """
     coordinator: MyAirDataUpdateCoordinator = config_entry.runtime_data
-    known_equipment: set[str] = set()
-
-    @callback
-    def add_equipment_buttons() -> None:
-        """Create a button for each component myAir lists for the first time in this load."""
-        data = coordinator.data
-        if not isinstance(data, MyAirCoordinatorData) or data.serial is None:
-            return
-        new_components = [
-            component for component in data.equipment if component.key not in known_equipment
-        ]
-        if new_components:
-            known_equipment.update(component.key for component in new_components)
-            async_add_entities(
-                [
-                    MyAirEquipmentReplacedButton(
-                        component.key, f"CPAP {component.name} Replaced", data.serial, coordinator
-                    )
-                    for component in new_components
-                ]
-            )
-
-    add_equipment_buttons()
-
-    # A registered button exists even while myAir does not list its component, such as
-    # after a failed request, and is then unavailable.
-    data = coordinator.data
-    if isinstance(data, MyAirCoordinatorData) and data.serial is not None:
-        registered = {
-            key: name
-            for key, name in registered_equipment_names(
-                hass, config_entry.entry_id, data.serial, Platform.BUTTON
-            ).items()
-            if key not in known_equipment
-        }
-        if registered:
-            known_equipment.update(registered)
-            async_add_entities(
-                [
-                    MyAirEquipmentReplacedButton(key, name, data.serial, coordinator)
-                    for key, name in registered.items()
-                ]
-            )
-    config_entry.async_on_unload(coordinator.async_add_listener(add_equipment_buttons))
+    async_setup_equipment_entities(
+        hass,
+        config_entry,
+        async_add_entities,
+        Platform.BUTTON,
+        "Replaced",
+        lambda key, name, serial: MyAirEquipmentReplacedButton(key, name, serial, coordinator),
+    )
 
 
 class MyAirEquipmentReplacedButton(CoordinatorEntity[MyAirDataUpdateCoordinator], ButtonEntity):

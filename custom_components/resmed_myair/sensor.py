@@ -31,7 +31,8 @@ from .const import (
     USAGE_KEY,
     VERSION,
 )
-from .coordinator import MyAirDataUpdateCoordinator, registered_equipment_names, sensor_unique_id
+from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
+from .equipment import async_setup_equipment_entities
 from .models import MyAirCoordinatorData, MyAirDevice, MyAirSleepRecord
 from .recorder import (
     HISTORICAL_STATISTICS,
@@ -128,46 +129,14 @@ async def async_setup_entry(
 
     async_add_entities(sensors, False)
 
-    known_equipment: set[str] = set()
-
-    @callback
-    def add_equipment_sensors() -> None:
-        """Create a sensor for each component myAir lists for the first time in this load."""
-        new_components = [
-            component
-            for component in _coordinator_data(coordinator).equipment
-            if component.key not in known_equipment
-        ]
-        if new_components:
-            known_equipment.update(component.key for component in new_components)
-            async_add_entities(
-                [
-                    MyAirEquipmentSensor(
-                        component.key, f"CPAP {component.name} Replacement Days", coordinator
-                    )
-                    for component in new_components
-                ]
-            )
-
-    add_equipment_sensors()
-
-    # Like the other sensors, a registered equipment sensor exists even while myAir
-    # does not list its component, such as after a failed request, and is then unknown.
-    serial = _coordinator_data(coordinator).serial
-    if serial is not None:
-        registered = {
-            key: name
-            for key, name in registered_equipment_names(
-                hass, config_entry.entry_id, serial, Platform.SENSOR
-            ).items()
-            if key not in known_equipment
-        }
-        if registered:
-            known_equipment.update(registered)
-            async_add_entities(
-                [MyAirEquipmentSensor(key, name, coordinator) for key, name in registered.items()]
-            )
-    config_entry.async_on_unload(coordinator.async_add_listener(add_equipment_sensors))
+    async_setup_equipment_entities(
+        hass,
+        config_entry,
+        async_add_entities,
+        Platform.SENSOR,
+        "Replacement Days",
+        lambda key, name, _serial: MyAirEquipmentSensor(key, name, coordinator),
+    )
 
 
 class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntity):
