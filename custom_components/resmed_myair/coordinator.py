@@ -1,6 +1,6 @@
 """Device coordinator for resmed_myair."""
 
-from asyncio import CancelledError, Lock, shield, timeout
+from asyncio import CancelledError, Lock, timeout, wait
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -462,19 +462,16 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             key (str): Key of the equipment component.
             replaced_date (date | None): Date the component was replaced.
             recurrence_days (int | None): New number of days between replacements.
-
-        Raises:
-            CancelledError: The calling action was cancelled; the update still finishes.
         """
         update = self.config_entry.async_create_task(
             self.hass, self._async_update_and_refresh(key, replaced_date, recurrence_days)
         )
-        try:
-            await shield(update)
-        except CancelledError:
-            # Nobody is left to receive a failure, which would be logged as a lost error.
-            update.add_done_callback(lambda task: task.cancelled() or task.exception())
-            raise
+        # After a cancelled call nobody receives a failure, which would be logged as lost.
+        update.add_done_callback(lambda task: task.cancelled() or task.exception())
+        # Unlike awaiting the task, wait() does not cancel it with the call. shield() would
+        # log a failure after a cancelled call on some Python versions.
+        await wait([update])
+        await update
 
     async def _async_update_and_refresh(
         self, key: str, replaced_date: date | None, recurrence_days: int | None
