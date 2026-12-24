@@ -373,6 +373,20 @@ class MyAirEquipmentComponent:
     min_days: int | None = None
     max_days: int | None = None
 
+    @property
+    def can_update(self) -> bool:
+        """Return whether myAir can record a change to this component.
+
+        myAir requires the manufacturer of a mask to update the mask's components, so a
+        mask component whose manufacturer myAir does not give cannot be updated. A CPAP
+        device component never needs one.
+
+        Returns:
+            bool: ``True`` for a CPAP device component or a mask component with a
+                manufacturer, ``False`` for a mask component without one.
+        """
+        return self.mask_code is None or self.mask_manufacturer_name is not None
+
 
 def _whole_days(raw: object) -> int | None:
     """Validate a day count from a replacement schedule.

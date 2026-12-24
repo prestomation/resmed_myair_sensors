@@ -72,6 +72,8 @@ class _FakeMyAir:
         device (dict[str, _Component]): CPAP device components by type.
         cushion (_Component): The mask's cushion.
         listed (bool): Whether myAir lists the equipment.
+        manufacturer (str | None): Manufacturer myAir gives for the mask, or None
+            when it gives none.
         failures (list[Exception | dict[str, Any]]): Errors to raise, or responses to
             return, for the next update requests.
         lookup_failures (list[Exception]): Errors to raise for the next equipment
@@ -89,6 +91,7 @@ class _FakeMyAir:
     )
     cushion: _Component = field(default_factory=lambda: _Component(date(2026, 1, 10), 30))
     listed: bool = True
+    manufacturer: str | None = "Maker"
     failures: list[Exception | dict[str, Any]] = field(default_factory=list)
     lookup_failures: list[Exception] = field(default_factory=list)
     updates: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
@@ -159,7 +162,7 @@ class _FakeMyAir:
             }
         ]
         mask = {
-            "maskManufacturerName": "Maker",
+            "maskManufacturerName": self.manufacturer,
             "maskCode": "M1",
             "localizedName": "Mask One",
             "cushionType": "fullFace",
@@ -739,6 +742,30 @@ async def test_action_refuses_a_component_myair_does_not_list(
     with pytest.raises(ServiceValidationError) as err:
         await _call(hass, "set_replacement_interval", _FILTER, days=20)
     assert err.value.translation_key == "equipment_unknown_component"
+    assert myair.updates == []
+
+
+async def test_mask_without_a_manufacturer_stays_readable_but_is_not_updated(
+    hass: HomeAssistant, myair: _FakeMyAir, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep a mask component's value, but refuse updates when myAir gives no manufacturer.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance.
+        myair (_FakeMyAir): Simulated myAir API.
+        freezer (FrozenDateTimeFactory): Clock.
+    """
+    myair.manufacturer = None
+    await _load(hass, freezer, ("sensor", _CUSHION), ("button", _CUSHION))
+
+    assert _sensor(hass, _CUSHION) == ("20", 30)
+    button = hass.states.get(_entity_id(hass, "button", _CUSHION))
+    assert button is not None
+    assert button.state == STATE_UNAVAILABLE
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "set_replacement_interval", _CUSHION, days=40)
+    assert err.value.translation_key == "equipment_missing_manufacturer"
     assert myair.updates == []
 
 

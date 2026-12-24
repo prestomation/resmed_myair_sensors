@@ -490,8 +490,9 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
             HomeAssistantError: The update request failed or myAir did not confirm it.
             RuntimeError: A runtime error while the same entry is still loaded.
             ServiceValidationError: The component is unknown, the CPAP device is
-                unverified, the entry was unloaded, or the interval is outside the
-                limits myAir offers for the component.
+                unverified, the entry was unloaded, myAir gives no manufacturer for
+                the component's mask, or the interval is outside the limits myAir
+                offers for the component.
         """
         request_error: Exception | None = None
         async with self._client_lock:
@@ -537,18 +538,26 @@ class MyAirDataUpdateCoordinator(DataUpdateCoordinator[MyAirCoordinatorData]):
         replaced_date: date | None,
         recurrence_days: int | None,
     ) -> None:
-        """Find the component, check the interval, and send the update to myAir.
+        """Find the component, check it and the interval, and send the update to myAir.
 
         Args:
             serial (str): Serial of the Configured CPAP Device.
             key (str): Key of the equipment component.
             replaced_date (date | None): Date the component was replaced.
             recurrence_days (int | None): New number of days between replacements.
+
+        Raises:
+            ServiceValidationError: myAir gives no manufacturer for the component's
+                mask, or the interval is outside the limits myAir offers.
         """
         component = await self._async_equipment_component(serial, key)
         # The lookup may have waited on myAir, so the entry can have unloaded since
         # the caller last checked.
         self._require_loaded_entry("equipment_entry_unloaded")
+        if not component.can_update:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="equipment_missing_manufacturer"
+            )
         _check_interval(component, recurrence_days)
         await self.myair_client.update_equipment(
             serial,
