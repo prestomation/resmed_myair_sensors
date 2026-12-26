@@ -12,7 +12,7 @@ from homeassistant.const import Platform, UnitOfVolumeFlowRate
 VERSION = "0.4.0"  # x-release-please-version
 
 DOMAIN = "resmed_myair"
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.SENSOR]
 DEFAULT_UPDATE_RATE_MIN = 30
 # Wait this long past the end of a reported myAir outage before polling again.
 OUTAGE_RETRY_MARGIN_SEC = 60
@@ -22,6 +22,10 @@ MAX_DAILY_USAGE_ATTRIBUTE_DAYS = 90
 USAGE_KEY = "usage"
 TIME_IN_APNEA_KEY = "totalSecondsInApnea"
 NIGHTLY_TIMELINE_KEY = "nightlyTimeline"
+# Every equipment sensor key starts with this, followed by the component it reports.
+EQUIPMENT_KEY_PREFIX = "equipment-"
+# Domains of the per-component equipment entities, which share their unique IDs.
+EQUIPMENT_ENTITY_DOMAINS = (Platform.BUTTON, Platform.SENSOR)
 # Opt-in sensors that need a Nightly Therapy Timeline request at each refresh.
 TIMELINE_SENSOR_KEYS = (TIME_IN_APNEA_KEY, NIGHTLY_TIMELINE_KEY)
 

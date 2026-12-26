@@ -32,6 +32,21 @@ platform conventions, and the [glossary](GLOSSARY.md) defines project terms.
   recovery decisions. Use the shared redaction helper before logging myAir payloads
   or entry data, and keep credentials and authentication tokens out of log messages.
 
+## Entity states
+
+- Give every entity the same unavailable and unknown behavior. An entity is
+  unavailable after a failed refresh and while the coordinator withholds data it
+  cannot attribute to the Configured CPAP Device. A value that a successful refresh
+  does not supply, including one from a failed optional request such as a timeline
+  or equipment request, is unknown until a later request supplies it. Do not keep an
+  earlier value after a failed request or give one entity its own staleness rule.
+  Values derived from saved Sleep Record history, such as the usage averages and the
+  `daily_usage_hours` attribute of CPAP Usage, are the exception: they keep the saved
+  history when a refresh supplies no records or its records request fails.
+- Create a registered entity at setup even when the latest data lacks its value, so
+  that it shows unknown rather than being missing. An entity that cannot act, such as
+  a button whose component myAir does not list, is unavailable.
+
 ## Home Assistant compatibility
 
 - Preserve device and entity identity across setup, reauthentication, and

@@ -7,10 +7,13 @@ same tests run against either package.
 """
 
 try:
-    from pytest_homeassistant.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
     from pytest_homeassistant.components.recorder.common import async_wait_recording_done
 except ModuleNotFoundError:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant_custom_component.common import (
+        MockConfigEntry,
+        async_fire_time_changed,
+    )
     from pytest_homeassistant_custom_component.components.recorder.common import (
         async_wait_recording_done,
     )
@@ -23,7 +26,12 @@ from custom_components.resmed_myair.const import (
     REGION_NA,
 )
 
-__all__ = ["MockConfigEntry", "async_wait_recording_done", "myair_entry"]
+__all__ = [
+    "MockConfigEntry",
+    "async_fire_time_changed",
+    "async_wait_recording_done",
+    "myair_entry",
+]
 
 
 def myair_entry(

@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from custom_components.resmed_myair.models import (
     MyAirDevice,
+    MyAirEquipmentComponent,
     MyAirNightlyTherapyTimeline,
     MyAirSleepRecord,
 )
@@ -120,3 +121,32 @@ class MyAirClient(ABC):
         """
         timelines = await self.get_nightly_therapy_timelines(assigned_date, assigned_date)
         return next(iter(timelines), None)
+
+    @abstractmethod
+    async def get_equipment(self, serial: str) -> tuple[MyAirEquipmentComponent, ...]:
+        """Fetch replacement schedules for the CPAP device and the account's masks.
+
+        Args:
+            serial (str): Serial of the CPAP device the equipment must belong to.
+
+        Returns:
+            tuple[MyAirEquipmentComponent, ...]: Components myAir lists for the equipment.
+        """
+
+    @abstractmethod
+    async def update_equipment(
+        self,
+        serial: str,
+        component: MyAirEquipmentComponent,
+        *,
+        replaced_date: date | None = None,
+        recurrence_days: int | None = None,
+    ) -> None:
+        """Record a replacement date or a replacement interval for one component.
+
+        Args:
+            serial (str): Serial of the CPAP device that owns a device component.
+            component (MyAirEquipmentComponent): Component to update.
+            replaced_date (date | None): Date the component was replaced.
+            recurrence_days (int | None): New number of days between replacements.
+        """

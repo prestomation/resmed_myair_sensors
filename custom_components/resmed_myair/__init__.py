@@ -12,7 +12,7 @@ from typing import Any
 from aiohttp import DummyCookieJar
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTime
+from homeassistant.const import Platform, UnitOfTime
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
@@ -90,7 +90,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 
     await coordinator.async_config_entry_first_refresh()
 
-    await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
+    # The sensor platform creates the CPAP device with its area, so it must set up first.
+    await hass.config_entries.async_forward_entry_setups(config_entry, [Platform.SENSOR])
+    await hass.config_entries.async_forward_entry_setups(config_entry, [Platform.BUTTON])
 
     sanitized_username = _SERVICE_NAME_SANITIZER.sub("_", client_config.username.casefold()).strip(
         "_"
@@ -103,7 +105,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         Args:
             call (ServiceCall): Force-poll action call, which takes no parameters.
         """
-        await coordinator.async_refresh()
+        await coordinator.async_force_poll()
 
     @callback
     def remove_force_poll_action() -> None:

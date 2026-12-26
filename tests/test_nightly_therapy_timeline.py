@@ -72,6 +72,7 @@ def timeline_query(sleep_records: list[MyAirSleepRecord]) -> Iterator[AsyncMock]
             return_value=MyAirDevice.from_api({"serialNumber": _SERIAL}),
         ),
         patch.object(RESTClient, "get_sleep_records", return_value=sleep_records),
+        patch.object(RESTClient, "get_equipment", return_value=()),
         patch.object(MyAirGraphQLClient, "query") as query,
     ):
         yield query

@@ -67,6 +67,8 @@ If the integration doesn't work with your country's myAir account, please [open 
 1. CPAP myAir Mask Seal Score (up to 20 points)
 1. CPAP myAir Events per Hour Score (up to 5 points)
 1. CPAP myAir Mask On/Off Score (up to 5 points)
+1. CPAP Equipment Replacement Days
+    * One sensor for each CPAP device and mask component that myAir lists, such as a cushion or filter. Each is named after the component in myAir, with the mask name for mask components. The value is the number of days left before the component is due for replacement in myAir, with `due_date` and `total_days` as attributes. All of these sensors are disabled by default. See [Equipment replacement](#equipment-replacement).
 1. CPAP Sleep Data Last Collected
     * The CPAP device’s last sleep data report time, as shown in myAir.
 1. Most Recent Sleep Date
@@ -74,15 +76,26 @@ If the integration doesn't work with your country's myAir account, please [open 
 
 The four score component sensors are disabled by default. You can enable them individually from the CPAP device page in Home Assistant. Like the total score, they report values for the Current Data Date.
 
+## Buttons
+
+1. CPAP Equipment Replaced
+    * One button for each component that has a CPAP Equipment Replacement Days sensor, named like "CPAP Filter Replaced". Pressing it records in myAir that the component was replaced today. These buttons are in the Configuration section of the CPAP device page, and all of them are disabled by default. See [Equipment replacement](#equipment-replacement).
+
 ## Services
 
-While a ResMed myAir config entry is loaded, `resmed_myair.force_poll_{username}` requests an immediate update from myAir. The action takes no parameters. When an entry successfully unloads, Home Assistant removes the action if the entry still owns its registration. If the myAir Account username changes, reload registers the action under the name derived from the new username.
+While a ResMed myAir config entry is loaded, `resmed_myair.force_poll_{username}` requests an immediate update from myAir, including equipment data if an equipment replacement sensor or button is enabled or none exist yet. The action takes no parameters. When an entry successfully unloads, Home Assistant removes the action if the entry still owns its registration. If the myAir Account username changes, reload registers the action under the name derived from the new username.
 
 If two usernames produce the same action name, the action refreshes the entry that registered it most recently. If that entry unloads, reload the remaining entry to restore the action.
 
 `resmed_myair.get_nightly_timeline` takes `config_entry_id` and a myAir-assigned `date` in `YYYY-MM-DD` format. Administrators and system-run automations can use it independently of the Time in Apnea and Nightly Timeline sensors. The action fetches the night on demand and returns `date`, `ahi`, `total_seconds_in_apnea`, `total_usage_hours`, and a chronological `events` list. In an automation, use `response_variable` to access the result.
 
 Each event contains a myAir `type` and a timezone-aware `timestamp`. It can also contain `end_timestamp` and `duration_seconds` when myAir supplies them. Times retain their source offsets across midnight. A night that myAir returns with no events has an empty list. If myAir has no timeline for the date, the action reports it as unavailable. Historical availability depends on myAir.
+
+`resmed_myair.record_equipment_replacement` takes `entity_id`, a component's equipment replacement sensor or button, and an optional `date`. It records in myAir that the component was replaced on that date, or today if no date is given. A future date is refused.
+
+`resmed_myair.set_replacement_interval` takes `entity_id`, a component's equipment replacement sensor or button, and `days`, a whole number. It sets how many days myAir counts between replacements of the component. The number must be within the range myAir offers for the component. On the tested account, the minimum is 15 to 180 days depending on the component, and the maximum is 365.
+
+Both equipment actions update the component's sensor straight afterwards when the sensor is enabled. They also work while its sensor and button are disabled. They refuse an entity left over from a CPAP device that the entry no longer tracks.
 
 ## Nightly graphs
 
@@ -106,6 +119,15 @@ If you set **Period** to **Week** or **Month** instead, **Mean** is the nightly 
 * If Home Assistant is offline for more than about a month, the older nights it missed stay empty.
 
 For custom dashboard cards, the CPAP Usage sensor has a `daily_usage_hours` attribute with up to 90 days of nightly details. Mask leak is in each row's `mask_leak_l_min` field, in L/min.
+
+## Equipment replacement
+
+If myAir tracks replacement dates for your equipment, the integration adds a disabled sensor and a disabled button for each component. Enable the ones you want from the CPAP device page in Home Assistant. If no sensors appear, myAir did not return equipment for your account. This has been checked on one North American account only.
+
+* While none of these sensors or buttons exist, the integration checks for equipment once a day, and when the integration loads. While at least one is enabled, it updates them about every six hours and at the start of each day. Use `force_poll` to update them right away. If they all exist but are disabled, the integration doesn't request equipment data.
+* When myAir lists a new component, such as one from a new mask, a new disabled sensor and button are added at the next equipment update. A sensor whose component is no longer listed, or whose myAir data has no remaining days for it, becomes unknown. Its button becomes unavailable when the component is no longer listed, and also while the entry's data is withheld or its last refresh failed.
+* If only the equipment request fails, the sensors become unknown and the buttons unavailable, as other sensors do when myAir doesn't return their data. The next update tries again.
+* To record a replacement, press the component's button, which uses today's date, or use `record_equipment_replacement` to give an earlier date. To change how often a component is due, use `set_replacement_interval`. See [Services](#services). The changes appear in the myAir app as well. If the request fails or myAir doesn't confirm it, Home Assistant shows an error and refreshes the sensor from myAir, because myAir can apply a change whose reply was lost. If that refresh fails too, the sensor follows the usual unknown and unavailable rules. A change refused before it is sent, such as an interval outside the allowed range, leaves the sensor as it was.
 
 ## Replacing your CPAP device
 

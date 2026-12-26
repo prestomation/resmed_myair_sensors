@@ -13,7 +13,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTime
+from homeassistant.const import Platform, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -32,6 +32,7 @@ from .const import (
     VERSION,
 )
 from .coordinator import MyAirDataUpdateCoordinator, sensor_unique_id
+from .equipment import async_setup_equipment_entities
 from .models import MyAirCoordinatorData, MyAirDevice, MyAirSleepRecord
 from .recorder import (
     HISTORICAL_STATISTICS,
@@ -127,6 +128,15 @@ async def async_setup_entry(
     )
 
     async_add_entities(sensors, False)
+
+    async_setup_equipment_entities(
+        hass,
+        config_entry,
+        async_add_entities,
+        Platform.SENSOR,
+        "Replacement Days",
+        lambda key, name, _serial: MyAirEquipmentSensor(key, name, coordinator),
+    )
 
 
 class MyAirBaseSensor(CoordinatorEntity[MyAirDataUpdateCoordinator], SensorEntity):
@@ -330,6 +340,45 @@ class MyAirNightlyTimeline(MyAirBaseSensor):
         attributes = timeline.as_dict() if timeline is not None else None
         self._attr_native_value = current_date
         self._attr_extra_state_attributes = attributes or {}
+
+
+class MyAirEquipmentSensor(MyAirBaseSensor):
+    """Report the days left before one equipment component is due for replacement."""
+
+    def __init__(self, key: str, name: str, coordinator: MyAirDataUpdateCoordinator) -> None:
+        """Initialize the optional replacement countdown for a component.
+
+        Args:
+            key (str): Key of the equipment component.
+            name (str): Entity name.
+            coordinator (MyAirDataUpdateCoordinator): Coordinator supplying the sensor snapshot.
+        """
+        super().__init__(
+            name,
+            SensorEntityDescription(
+                key=key,
+                device_class=SensorDeviceClass.DURATION,
+                native_unit_of_measurement=UnitOfTime.DAYS,
+                icon="mdi:calendar-refresh",
+                entity_registry_enabled_default=False,
+            ),
+            coordinator,
+        )
+
+    def _update_from_data(self, data: MyAirCoordinatorData) -> None:
+        """Set the countdown and its schedule, or unknown when myAir does not supply them.
+
+        Args:
+            data (MyAirCoordinatorData): Snapshot for the Configured CPAP Device.
+        """
+        component = next((item for item in data.equipment if item.key == self.sensor_key), None)
+        self._attr_native_value = component.remaining_days if component else None
+        self._attr_extra_state_attributes = {
+            "due_date": component.due_date.isoformat()
+            if component and component.due_date
+            else None,
+            "total_days": component.total_days if component else None,
+        }
 
 
 class MyAirRawSensor(MyAirBaseSensor):

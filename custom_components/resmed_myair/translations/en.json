@@ -14,9 +14,61 @@
                     "description": "The date myAir assigned to the night."
                 }
             }
+        },
+        "record_equipment_replacement": {
+            "name": "Record Equipment Replacement",
+            "description": "Record in myAir that a CPAP or mask component was replaced.",
+            "fields": {
+                "entity_id": {
+                    "name": "Equipment",
+                    "description": "The equipment replacement sensor or button of the component."
+                },
+                "date": {
+                    "name": "Date",
+                    "description": "The date the component was replaced. Defaults to today; a future date is not accepted."
+                }
+            }
+        },
+        "set_replacement_interval": {
+            "name": "Set Replacement Interval",
+            "description": "Set how many days myAir counts between replacements of a CPAP or mask component.",
+            "fields": {
+                "entity_id": {
+                    "name": "Equipment",
+                    "description": "The equipment replacement sensor or button of the component."
+                },
+                "days": {
+                    "name": "Days",
+                    "description": "Days between replacements, within the range myAir offers for the component."
+                }
+            }
         }
     },
     "exceptions": {
+        "equipment_device_unverified": {
+            "message": "The equipment cannot be updated because the latest myAir data could not be matched to this entry's CPAP device."
+        },
+        "equipment_entry_unloaded": {
+            "message": "The myAir account is not loaded."
+        },
+        "equipment_future_date": {
+            "message": "The replacement date cannot be in the future."
+        },
+        "equipment_interval_out_of_range": {
+            "message": "{days} days is outside the range myAir offers for this component: {minimum} to {maximum} days."
+        },
+        "equipment_invalid_entity": {
+            "message": "Select an equipment replacement sensor or button of a myAir account."
+        },
+        "equipment_other_device": {
+            "message": "This equipment entity belongs to a CPAP device that this entry no longer tracks."
+        },
+        "equipment_unknown_component": {
+            "message": "myAir no longer lists this component."
+        },
+        "equipment_update_failed": {
+            "message": "The equipment update failed or myAir did not confirm it. The equipment sensors are refreshed from myAir, because myAir may have applied it."
+        },
         "timeline_device_unverified": {
             "message": "The Nightly Timeline is unavailable because the latest myAir data could not be matched to this entry's CPAP device."
         },

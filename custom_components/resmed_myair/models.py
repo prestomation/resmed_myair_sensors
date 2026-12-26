@@ -12,7 +12,7 @@ from typing import Any, Self
 
 from homeassistant.util.json import JsonObjectType
 
-from .const import SCORE_COMPONENT_NAMES, SLEEP_RECORD_INDEX_FIELDS
+from .const import EQUIPMENT_KEY_PREFIX, SCORE_COMPONENT_NAMES, SLEEP_RECORD_INDEX_FIELDS
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -340,6 +340,195 @@ class MyAirNightlyTherapyTimeline:
 
 
 @dataclass(frozen=True, slots=True)
+class MyAirEquipmentComponent:
+    """Replacement schedule of one CPAP or mask component registered in myAir.
+
+    Attributes:
+        key (str): Sensor key built from myAir's component type, plus the mask code
+            for a mask component. It contains no underscores and does not depend on
+            display names or list order.
+        name (str): Display name from myAir in title case, including the mask name for a
+            mask component.
+        remaining_days (int | None): Days left before myAir's replacement due date.
+        due_date (date | None): Date myAir says the component is due for replacement.
+        total_days (int | None): Length of the replacement schedule in days.
+        component_type (str): myAir's component type, such as ``filter`` or ``cushion``.
+        mask_code (str | None): Code of the mask that owns the component, or None for
+            a CPAP device component.
+        mask_manufacturer_name (str | None): Manufacturer myAir lists for that mask,
+            which a mask update must name.
+        min_days (int | None): Shortest replacement interval myAir offers for the
+            component, when its schedule configuration lists one.
+        max_days (int | None): Longest replacement interval myAir offers.
+    """
+
+    key: str
+    name: str
+    remaining_days: int | None
+    due_date: date | None
+    total_days: int | None
+    component_type: str
+    mask_code: str | None = None
+    mask_manufacturer_name: str | None = None
+    min_days: int | None = None
+    max_days: int | None = None
+
+
+def _whole_days(raw: object) -> int | None:
+    """Validate a day count from a replacement schedule.
+
+    Args:
+        raw (object): Day count reported by myAir, which may be negative when overdue.
+
+    Returns:
+        int | None: The day count, or None for missing or invalid values.
+    """
+    return raw if type(raw) is int else None
+
+
+def _interval_limits(
+    schedule_config: object, component_type: str, mask: Mapping[str, Any] | None
+) -> tuple[int | None, int | None]:
+    """Find the replacement interval limits myAir offers for one component.
+
+    A mask item that names a cushion type applies only to a mask with that type.
+
+    Args:
+        schedule_config (object): ``equipmentManagement.scheduleConfig`` from myAir,
+            with ``componentType`` aliased as ``fgComponentType`` and
+            ``maskComponentType``.
+        component_type (str): myAir's component type.
+        mask (Mapping[str, Any] | None): Mask that owns the component, or None for
+            the CPAP device.
+
+    Returns:
+        tuple[int | None, int | None]: Minimum and maximum days, or None for each
+            limit myAir does not supply.
+    """
+    item_type, type_field = (
+        ("FgEquipmentReplacementScheduleConfigItem", "fgComponentType")
+        if mask is None
+        else ("MaskEquipmentReplacementScheduleConfigItem", "maskComponentType")
+    )
+    for item in schedule_config if isinstance(schedule_config, list) else []:
+        if (
+            not isinstance(item, Mapping)
+            or item.get("__typename") != item_type
+            or item.get(type_field) != component_type
+        ):
+            continue
+        cushion_type = item.get("cushionType")
+        if (
+            mask is not None
+            and cushion_type is not None
+            and cushion_type != mask.get("cushionType")
+        ):
+            continue
+        return _whole_days(item.get("minRecurrenceDays")), _whole_days(
+            item.get("maxRecurrenceDays")
+        )
+    return None, None
+
+
+def _equipment_components(
+    raw_components: object, schedule_config: object, mask: Mapping[str, Any] | None = None
+) -> list[MyAirEquipmentComponent]:
+    """Parse the component list of the CPAP device or of one mask.
+
+    Components without a type are skipped because they cannot be identified
+    between refreshes.
+
+    Args:
+        raw_components (object): Component list from myAir.
+        schedule_config (object): ``equipmentManagement.scheduleConfig`` from myAir.
+        mask (Mapping[str, Any] | None): Mask that owns the components, or None for
+            the CPAP device.
+
+    Returns:
+        list[MyAirEquipmentComponent]: Components in the order myAir listed them.
+    """
+    if not isinstance(raw_components, list):
+        return []
+    owner = "device" if mask is None else f"mask-{mask['maskCode']}"
+    mask_name = _to_optional_str(mask.get("localizedName")) if mask is not None else None
+    mask_code = _to_optional_str(mask.get("maskCode")) if mask is not None else None
+    manufacturer = _to_optional_str(mask.get("maskManufacturerName")) if mask is not None else None
+    components: list[MyAirEquipmentComponent] = []
+    for raw in raw_components:
+        if not isinstance(raw, Mapping) or not (
+            component_type := _to_optional_str(raw.get("componentType"))
+        ):
+            continue
+        name = _to_optional_str(raw.get("localizedName")) or component_type
+        needs_mask_name = mask_name is not None and mask_name not in name
+        # myAir returns names such as "Humidifier tub". Raise only the first letters, so
+        # that acronyms and product names keep their capitals.
+        name = " ".join(word[:1].upper() + word[1:] for word in name.split())
+        if needs_mask_name:
+            name = f"{mask_name} {name}"
+        replacement = raw.get("replacementInfo")
+        if not isinstance(replacement, Mapping):
+            replacement = {}
+        due_date = _to_optional_str(replacement.get("dueDate"))
+        min_days, max_days = _interval_limits(schedule_config, component_type, mask)
+        components.append(
+            MyAirEquipmentComponent(
+                # Sensor keys must not contain underscores; see _registered_serial.
+                key=f"{EQUIPMENT_KEY_PREFIX}{owner}-{component_type}".replace("_", "-"),
+                name=name,
+                remaining_days=_whole_days(replacement.get("remainingDays")),
+                # Keep the calendar date if myAir appends a time.
+                due_date=_to_optional_date(due_date[:10] if due_date else None),
+                total_days=_whole_days(replacement.get("totalDays")),
+                component_type=component_type,
+                mask_code=mask_code,
+                mask_manufacturer_name=manufacturer,
+                min_days=min_days,
+                max_days=max_days,
+            )
+        )
+    return components
+
+
+def equipment_from_api(
+    patient_wrapper: Mapping[str, Any], serial: str, schedule_config: object = None
+) -> tuple[MyAirEquipmentComponent, ...]:
+    """Collect replacement schedules for the CPAP device and the account's masks.
+
+    Args:
+        patient_wrapper (Mapping[str, Any]): Decoded ``getPatientWrapper`` payload.
+        serial (str): Serial of the Configured CPAP Device.
+        schedule_config (object): ``equipmentManagement.scheduleConfig`` from myAir,
+            which supplies each component's interval limits.
+
+    Returns:
+        tuple[MyAirEquipmentComponent, ...]: One component per key. Empty when myAir
+            lists equipment for a different CPAP device only.
+    """
+    devices = patient_wrapper.get("fgDevices")
+    masks = patient_wrapper.get("masks")
+    device = next(
+        (
+            raw
+            for raw in (devices if isinstance(devices, list) else [])
+            if isinstance(raw, Mapping) and raw.get("serialNumber") == serial
+        ),
+        None,
+    )
+    if device is None:
+        return ()
+    components = _equipment_components(device.get("components"), schedule_config)
+    for mask in masks if isinstance(masks, list) else []:
+        # A mask without a code cannot be told apart from another mask.
+        if isinstance(mask, Mapping) and _to_optional_str(mask.get("maskCode")):
+            components.extend(_equipment_components(mask.get("components"), schedule_config, mask))
+    unique: dict[str, MyAirEquipmentComponent] = {}
+    for component in components:
+        unique.setdefault(component.key, component)
+    return tuple(unique.values())
+
+
+@dataclass(frozen=True, slots=True)
 class MyAirCoordinatorData:
     """Immutable snapshot of the latest myAir data for the Configured CPAP Device.
 
@@ -348,16 +537,19 @@ class MyAirCoordinatorData:
         sleep_records (tuple[MyAirSleepRecord, ...]): Recent Sleep Records.
         nightly_timeline (MyAirNightlyTherapyTimeline | None): Timeline for the
             Current Data Date, when requested and returned.
+        equipment (tuple[MyAirEquipmentComponent, ...]): Equipment replacement
+            schedules, when requested and returned.
         serial (str | None): Serial of the Configured CPAP Device, or ``None``
             until the entry has one.
         withheld (bool): Whether myAir data was withheld because it cannot be
             attributed to the Configured CPAP Device. A withheld snapshot carries
-            no device, Sleep Record, or timeline data.
+            no device, Sleep Record, timeline, or equipment data.
     """
 
     device: MyAirDevice | None = None
     sleep_records: tuple[MyAirSleepRecord, ...] = ()
     nightly_timeline: MyAirNightlyTherapyTimeline | None = None
+    equipment: tuple[MyAirEquipmentComponent, ...] = ()
     serial: str | None = None
     withheld: bool = False
 

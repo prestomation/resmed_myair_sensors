@@ -1,6 +1,6 @@
 {
   "purpose": "Curated developer reference for myAir GraphQL fields observed while maintaining this integration.",
-  "source": "Manual schema notes from working integration queries and validation probes.",
+  "source": "Manual schema notes from working integration queries, validation probes, the myAir Android app's GraphQL documents, and live tests.",
   "maintenance": {
     "generated": false,
     "authoritative": false,
@@ -45,6 +45,30 @@
       }
     }
   },
+  "mutations": {
+    "updateFlowGenerator": {
+      "arguments": {
+        "input": "UpdateFlowGeneratorInput!"
+      },
+      "returns": "[FgDevice]",
+      "source": "live test on December 20, 2026",
+      "notes": [
+        "Returned a list holding the updated device with all of its components on an account with one device.",
+        "Edge cases on December 20, 2026: recurrenceDays outside scheduleConfig limits (366, 14) and future replacedDate were accepted; recurrenceDays 0 was ignored; a malformed replacedDate or a mask componentType returned HTTP 200 with data null and \"Variable '<name>' has an invalid value.\"; several components and both fields in one update were applied."
+      ]
+    },
+    "updateMask": {
+      "arguments": {
+        "input": "UpdateMaskInput!"
+      },
+      "returns": "[Mask]",
+      "source": "live test on December 20, 2026",
+      "notes": [
+        "Returned a list holding the updated mask with all of its components on an account with one mask.",
+        "Edge cases on December 20, 2026 behaved as for updateFlowGenerator: recurrenceDays 366 and 14 and a future replacedDate were accepted, recurrenceDays 0 was ignored, a malformed replacedDate or a device componentType returned HTTP 200 with data null and a variable validation error, and several components and both fields in one update were applied."
+      ]
+    }
+  },
   "types": {
     "PatientWrapper": {
       "confirmed_fields": {
@@ -63,7 +87,10 @@
     },
     "Mask": {
       "confirmed_fields": {
-        "maskCode": "String"
+        "maskCode": "String",
+        "localizedName": "String",
+        "components": "[EquipmentComponent]",
+        "maskManufacturerName": "String"
       },
       "type_name_source": "validation probe"
     },
@@ -77,7 +104,8 @@
         "lastSleepDataReportTime": "String",
         "fgDeviceManufacturerName": "String",
         "fgDevicePatientId": "String",
-        "maskCode": "String"
+        "maskCode": "String",
+        "components": "[EquipmentComponent]"
       },
       "notes": [
         "maskCode is copied onto device output by the integration from the first Mask item; it is not confirmed as a native FgDevice GraphQL field."
@@ -110,6 +138,116 @@
       "notes": [
         "apneaIndex and hypopneaIndex returned numeric values in a live query. Their declared scalar types and nullability have not been verified."
       ]
+    },
+    "EquipmentComponent": {
+      "confirmed_fields": {
+        "componentType": "String",
+        "localizedName": "String",
+        "replacementInfo": "ReplacementInfo"
+      },
+      "type_name_source": "placeholder for the FgDevice and Mask component types; their GraphQL names are unverified",
+      "notes": [
+        "componentType values seen live: filter, humidifierTub, and tube on devices; cushion, frame, and headgear on masks. The Android app types them as the FgComponentType and MaskComponentType enums."
+      ]
+    },
+    "ReplacementInfo": {
+      "confirmed_fields": {
+        "dueDate": "String",
+        "totalDays": "Int",
+        "remainingDays": "Int"
+      },
+      "type_name_source": "placeholder",
+      "notes": [
+        "dueDate returned a YYYY-MM-DD date and remainingDays counts from the current date, going negative when a component is overdue. Live on one North American account; declared scalar types and nullability have not been verified."
+      ]
+    },
+    "FgComponentType": {
+      "kind": "ENUM",
+      "values": [
+        "humidifierTub",
+        "filter",
+        "tube"
+      ],
+      "type_name_source": "myAir Android 5.7.0.0.744 generated code"
+    },
+    "MaskComponentType": {
+      "kind": "ENUM",
+      "values": [
+        "cushion",
+        "frame",
+        "headgear"
+      ],
+      "type_name_source": "myAir Android 5.7.0.0.744 generated code"
+    },
+    "UpdateFlowGeneratorInput": {
+      "kind": "INPUT_OBJECT",
+      "fields": {
+        "serialNumber": "String!",
+        "componentUpdates": "[UpdateFgComponentInput]!"
+      },
+      "type_name_source": "myAir Android 5.7.0.0.744 generated code"
+    },
+    "UpdateMaskInput": {
+      "kind": "INPUT_OBJECT",
+      "fields": {
+        "maskManufacturerName": "String!",
+        "maskCode": "String!",
+        "componentUpdates": "[UpdateMaskComponentInput]!"
+      },
+      "type_name_source": "myAir Android 5.7.0.0.744 generated code"
+    },
+    "UpdateFgComponentInput": {
+      "kind": "INPUT_OBJECT",
+      "fields": {
+        "componentType": "FgComponentType!",
+        "replacedDate": "YYYY-MM-DD date (scalar name not recorded)",
+        "recurrenceDays": "Int"
+      },
+      "type_name_source": "myAir Android 5.7.0.0.744 generated code",
+      "notes": [
+        "Required fields come from the generated code: Apollo Kotlin wraps nullable input fields in Optional, and only replacedDate and recurrenceDays are wrapped. List item nullability is unknown."
+      ]
+    },
+    "UpdateMaskComponentInput": {
+      "kind": "INPUT_OBJECT",
+      "fields": {
+        "componentType": "MaskComponentType!",
+        "replacedDate": "YYYY-MM-DD date (scalar name not recorded)",
+        "recurrenceDays": "Int"
+      },
+      "type_name_source": "myAir Android 5.7.0.0.744 generated code",
+      "notes": [
+        "Required fields come from the generated code: Apollo Kotlin wraps nullable input fields in Optional, and only replacedDate and recurrenceDays are wrapped. List item nullability is unknown."
+      ]
+    },
+    "EquipmentScheduleConfigItem": {
+      "kind": "UNION_MEMBERS",
+      "members": {
+        "ResupplyScheduleConfigItem": [
+          "recommendedRecurrenceDays",
+          "minRecurrenceDays",
+          "maxRecurrenceDays"
+        ],
+        "FgEquipmentReplacementScheduleConfigItem": [
+          "componentType",
+          "recommendedRecurrenceDays",
+          "minRecurrenceDays",
+          "maxRecurrenceDays"
+        ],
+        "MaskEquipmentReplacementScheduleConfigItem": [
+          "componentType",
+          "cushionType",
+          "cushionMaterial",
+          "recommendedRecurrenceDays",
+          "minRecurrenceDays",
+          "maxRecurrenceDays"
+        ]
+      },
+      "type_name_source": "placeholder name for the getFeatureMetadata.equipmentManagement.scheduleConfig item type; member names came from __typename in a live response",
+      "notes": [
+        "cushionType values seen live: fullFace, nasal, nasalPillows, and oral. The ResupplyScheduleConfigItem had no values on the tested account.",
+        "The server does not enforce minRecurrenceDays or maxRecurrenceDays."
+      ]
     }
   },
   "known_operations": {
@@ -120,6 +258,25 @@
       "query": "query GetPatientSleepRecords { getPatientWrapper { patient { firstName } sleepRecords(startMonth: \"YYYY-MM-DD\", endMonth: \"YYYY-MM-DD\") { items { startDate totalUsage sleepScore usageScore ahiScore maskScore leakScore ahi apneaIndex hypopneaIndex maskPairCount leakPercentile sleepRecordPatientId __typename } __typename } __typename } }",
       "notes": [
         "If validation rejects either index field, the client uses the same query with both index fields omitted."
+      ]
+    },
+    "GetEquipment": {
+      "query": "query GetEquipment { getPatientWrapper { fgDevices { serialNumber components { componentType localizedName replacementInfo { dueDate totalDays remainingDays } } } masks { maskManufacturerName maskCode localizedName cushionType components { componentType localizedName replacementInfo { dueDate totalDays remainingDays } } } } getFeatureMetadata { equipmentManagement { scheduleConfig { __typename ... on FgEquipmentReplacementScheduleConfigItem { fgComponentType: componentType minRecurrenceDays maxRecurrenceDays } ... on MaskEquipmentReplacementScheduleConfigItem { maskComponentType: componentType cushionType minRecurrenceDays maxRecurrenceDays } } } } }",
+      "notes": [
+        "Subset of the Android query documented in docs/myair-api.md, used by the equipment sensors, buttons, and actions. Verified live on December 20, 2026.",
+        "componentType must be aliased in the schedule items: unaliased, myAir rejects the query with a FieldsConflict validation error."
+      ]
+    },
+    "UpdateFgComponents": {
+      "query": "mutation UpdateFgComponents($input: UpdateFlowGeneratorInput!) { updateFlowGenerator(input: $input) { serialNumber fgComponents: components { componentType fgComponentReplacementInfo: replacementInfo { dueDate totalDays remainingDays } } } }",
+      "notes": [
+        "Document from the Android app. Sets replacedDate, recurrenceDays, or both for each listed component. See docs/myair-api.md for the live test."
+      ]
+    },
+    "UpdateMaskComponents": {
+      "query": "mutation UpdateMaskComponents($input: UpdateMaskInput!) { updateMask(input: $input) { manufacturer maskManufacturerName maskCode maskComponents: components { componentType maskComponentReplacementInfo: replacementInfo { dueDate totalDays remainingDays } } } }",
+      "notes": [
+        "Document from the Android app. Sets replacedDate, recurrenceDays, or both for each listed component. See docs/myair-api.md for the live test."
       ]
     }
   }
