@@ -9,7 +9,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import Platform, UnitOfVolumeFlowRate
 
-VERSION = "0.4.0"  # x-release-please-version
+VERSION = "0.5.0"  # x-release-please-version
 
 DOMAIN = "resmed_myair"
 PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.SENSOR]
